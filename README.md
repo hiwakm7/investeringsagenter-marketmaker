@@ -1,8 +1,8 @@
 # Investeringsagenter
 
 Sju samarbetande agenter samlar in marknads-, makro-, flödes- och insynsdata. De kör dina tre
-strategier, granskar varje förslag kritiskt och meddelar dig: notiser i realtid och en
-veckorapport via e-post varje söndag kl. 10:00.
+strategier, granskar varje förslag kritiskt och meddelar dig: notiser i realtid, en dagsrapport
+varje vardag kl. 22:00 och en veckorapport varje söndag kl. 10:00.
 
 > Systemet ger **beslutsunderlag, inte råd**, och lägger inga order. Du fattar alla beslut själv.
 
@@ -52,12 +52,31 @@ En lokal webbpanel som visar allt agenterna gör. Den uppdateras automatiskt var
 python main.py terminal            # bara terminalen  -> http://localhost:8050
 python main.py daemon --terminal   # agenterna dygnet runt + terminalen
 ```
-Flikar: **Översikt** (agenternas status, risk, godkända signaler, volymlarm, fel, datatäckning) ·
-**Signaler** (alla förslag med skäl, riskmanagerns invändningar och backtest) · **Diagram**
-(ljusstakar 5m/60m/4h/dag/vecka med likviditetsnivåer, affärer, stopp och mål; scrolla för att
-zooma, dra för att panorera) · **Marknad** (alla ~560 symboler, sorterbart) · **Makro** (serier,
-räntebesked, räntekurvor, kalender, prognoser och hur träffsäkra de varit) · **Nyheter** ·
-**Insynshandel** · **Facit** · **Logg** · **Rapporter**.
+Flikar (mobil först, mörkt och ljust tema):
+**Idag** (status, *Mest aktuella just nu* – topp 15 efter aktualitetspoäng med skäl, att agera på,
+bevakas, viktiga nyheter, volymlarm, makroflaggor) · **Signaler** (förslag som kort med skäl och
+riskmanagerns invändningar) · **Diagram** (5m/1h/4h/dag/vecka med likviditetsnivåer, affärer,
+stopp och mål; nyp/scrolla för att zooma, dra för att panorera) · **Marknad** (instrument, makro,
+kalender, bredd och alla aktier – sorterade efter aktualitet) · **Nyheter** (HIGH/MID per ticker
+och insynshandel) · **Rapporter** (dags- och veckoanalysen samt arkivet) · **Mer** (facit,
+datatäckning, logg).
+
+### Dags- och veckoanalys
+Varje analys har fyra avsnitt: **Vad rörde marknaden** (huvudinstrument, Mag7, bredd per sektor,
+HIGH-nyheter och makrohändelser, de största 15-minutersrörelserna i NQ/ES och vad som sammanföll
+med dem, volymlarm, insyn) · **Vad kan vi förvänta oss framåt** (kalender 7 dagar inkl. OPEX och
+Mag7-rapporter, orörda likviditetsnivåer och gammanivåer, villkorade scenarier, riskregim,
+makroprognoser) · **Så agerar vi** (godkända signaler med entry, stopp, mål, storlek, horisont och
+invändningar; BEVAKA med exakt trigger; öppna poster i facit-journalen) · **Mest aktuella** (topp 10).
+Allt bygger på data i databasen; saknas något står det så. Scenarier är villkor, inte prognoser.
+Dagsrapporten sparas som `reports/dagsrapport_ÅÅÅÅ-MM-DD.html` och notisen länkar till
+`[report].public_url`. Veckoanalysen ligger överst i veckorapporten.
+
+### Aktualitetspoäng (0–100)
+Summan av vikterna i `[relevance]`: ny godkänd signal 40, BEVAKA 20, volymlarm 10 × gånger normalt
+(max 30), HIGH-nyhet 15 st (max 30), MID-nyhet 5, dagsrörelse 5 × standardavvikelser (max 20),
+insynsaffär 7 d 10 (20 över 1 M), inom 0,5 % från orörd likviditets- eller gammanivå 10,
+S3-kandidat 10. Poängen visar var det händer något – den är ingen köprekommendation.
 
 Terminalen behöver inga extra paket och fungerar utan internet. Den nås bara från din egen dator.
 Vill du nå den från mobilen i hemnätverket startar du med `--host 0.0.0.0` och sätter
@@ -87,7 +106,7 @@ pip install -r requirements.txt
 cp .env.example .env            # fyll i e-post, applösenord, SEC-kontakt och FRED-nyckel
 python main.py kontroll         # testar alla API:er och visar vad som saknas
 python main.py --demo run       # testkör allt med påhittad data
-python -m pytest -q             # 23 tester
+python -m pytest -q             # 62 tester
 python main.py run              # första riktiga körningen (laddar ner historik, ca 10–15 min)
 python main.py daemon           # dygnet runt
 ```
@@ -97,6 +116,7 @@ Du får notis om:
 * **ovanlig volym** i någon av dina symboler: dagens volym ≥ 2,5× normalt för alla bolag, och för
   huvudinstrumenten även intradag (≥ 3× normalt vid samma klockslag, eller en 5-minutersspik ≥ 6×)
 * **nya köp-/säljsignaler** som passerat riskgranskningen, med entry, stopp och mål
+* **dagsrapporten** vardagar efter 22:00: tre drivkrafter, tre punkter framåt, åtgärder och länk
 * **större insynsaffärer** i bevakade bolag (≥ 1 M USD / 5 M SEK)
 
 Notiserna går till e-post (`EMAIL_TO` i `.env`). För push till mobilen installerar du appen
@@ -147,6 +167,7 @@ Datorn måste vara igång: använd en server, NAS, Raspberry Pi eller molnmaskin
 python main.py run | daemon [--terminal] | terminal | cloud-run | export-terminal | status | kontroll | testmejl
 python main.py agent 05
 python main.py veckorapport [--skicka]
+python main.py dagsrapport [--skicka]     # dagens marknadsanalys -> reports/dagsrapport_ÅÅÅÅ-MM-DD.html
 ```
 
 ## Viktiga begränsningar

@@ -14,17 +14,19 @@ Allt är redan byggt och testat. Bygg inte om något – kör kommandona nedan.
 | Uppgift | Kommando |
 |---|---|
 | Installera | `pip install -r requirements.txt` |
-| Testa (ska ge 23 gröna) | `python -m pytest -q` |
+| Testa (ska ge 62 gröna) | `python -m pytest -q` |
 | Prova utan nätverk | `python main.py --demo run` |
 | Kontrollera alla API:er | `python main.py kontroll` |
 | **En schemalagd körning** | `python main.py cloud-run` |
 | Veckorapport direkt | `python main.py veckorapport --skicka` |
+| Dagsrapport direkt | `python main.py dagsrapport --skicka` |
 | Terminalen som fil | `python main.py export-terminal` |
 
 ## Vad `cloud-run` gör
 1. Hämtar databasen från grenen `data-state` (`state/agents.db.gz.*`). Finns den inte laddas all historik ner (15–30 min första gången).
 2. Kör agenterna 02 → 03 → 05 → 01 → 04 → 00. Varje datajobb har eget intervall i `config/config.toml` ([data.refresh_minutes]).
 3. Kör agent 06 (veckorapport) om det är söndag efter 10:00 och den inte redan skickats.
+   Skriver dagsrapporten (`reports/dagsrapport_ÅÅÅÅ-MM-DD.html`) och skickar notis om det är vardag efter 22:00 och den inte redan skickats i dag; annars uppdateras bara dagsanalysen i terminalen.
 4. Bygger terminalen som en fristående fil och skickar notiser via ntfy.
 5. Sparar databas + `index.html` + `reports/` som EN commit på `data-state` (force-push). Pusha aldrig data till main.
 Avslutas med en SAMMANFATTNING. Exitkod 1 = någon agent eller sparningen fallerade; läs då `logs/agents.log`.

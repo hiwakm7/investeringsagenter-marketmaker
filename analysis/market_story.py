@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import html
 import math
+import re
 from datetime import datetime, timezone
 
 import numpy as np
@@ -49,8 +50,14 @@ def fnum(x, dec: int | None = None) -> str:
     x = float(x)
     if dec is None:
         dec = 0 if abs(x) >= 10000 else 1 if abs(x) >= 1000 else 2 if abs(x) >= 1 else 4
-    s = f"{abs(x):,.{dec}f}".replace(",", " ").replace(".", ",")
+    s = f"{abs(x):,.{dec}f}".replace(",", "\u00a0").replace(".", ",")   # hårt mellanslag: talet bryts inte
     return (MINUS if x < 0 else "") + s
+
+
+def _exact(m) -> str:
+    """Talet i en trigger med svensk decimal och tusental, utan avrundning."""
+    whole, _, dec = m.group().partition(".")
+    return f"{int(whole):,}".replace(",", "\u00a0") + ("," + dec if dec else "")
 
 
 def fpct(x, dec: int = 1, sign: bool = True) -> str:
@@ -58,7 +65,7 @@ def fpct(x, dec: int = 1, sign: bool = True) -> str:
         return "saknas"
     v = float(x) * 100
     s = f"{abs(v):.{dec}f}".replace(".", ",")
-    return ("+" if v > 0 and sign else MINUS if v < 0 else "") + s + " %"
+    return ("+" if v > 0 and sign else MINUS if v < 0 else "") + s + "\u00a0%"
 
 
 def fchg(x, unit: str = "", dec: int = 2) -> str:
@@ -85,7 +92,7 @@ def _event_name(kind: str) -> str:
 
 
 def _text(text: str, rubrik: str | None = None) -> dict:
-    return {"typ": "text", "rubrik": rubrik, "text": text}
+    return {"typ": "text", "text": text, **({"rubrik": rubrik} if rubrik else {})}
 
 
 def _list(punkter: list[str], rubrik: str | None = None, saknas: str = "Ingen data för perioden.") -> dict:
@@ -160,7 +167,9 @@ def gamma_levels(store, cfg, t: str, price: float | None) -> dict:
 
 def _label(universe, t: str) -> str:
     n = universe.name(t)
-    return t if not n or n == t else f"{n} ({t})"
+    if not n or n == t:
+        return t
+    return n if f"({t})" in n else f"{n}, {t}" if n.endswith(")") else f"{n} ({t})"
 
 
 def _signals(bus) -> list[dict]:
@@ -240,9 +249,12 @@ def _section_moved(ctx) -> tuple[dict, list[str]]:
         if last is not None:
             mag.append((t, last, chg))
     mag.sort(key=lambda x: -abs(x[2]) if _ok(x[2]) else 0)
+    missing = [t for t in ctx["mag7"] if t not in {m[0] for m in mag}]
     blocks.append(_table(["Bolag", "Kurs", "Förändring"], [[_label(ctx["universe"], t), fnum(l), fpct(c)]
                                                            for t, l, c in mag], "Mag7, sorterade efter rörelse",
                          "Kursdata för Mag7 saknas."))
+    if missing and mag:
+        blocks.append(_text("Kursdata saknas i databasen för: " + ", ".join(missing) + "."))
 
     # marknadsbredd
     stocks = ctx["universe"].stocks()
@@ -421,7 +433,7 @@ def _section_ahead(ctx) -> tuple[dict, list[str]]:
                   f"({'inverterad' if spread < 0 else 'positiv lutning'}).")
     if ctx["risk"].get("total_risk"):
         rp.insert(0, f"Riskmanagerns samlade risknivå: {ctx['risk']['total_risk']} "
-                     f"({reg.get('risk_off', 0)} risk-off-flaggor).")
+                     f"(antal risk-off-flaggor: {reg.get('risk_off', 0)}).")
     blocks.append(_list(rp, "Riskregim", "Riskmanagerns granskning och VIX saknas i databasen."))
     if rp:
         ahead.append(rp[0])
@@ -479,7 +491,8 @@ def _section_act(ctx) -> tuple[dict, list[str]]:
             actions.append(f"{final} {s['ticker']}{' ' + s['tidsram'] if s.get('tidsram') else ''}: entry {fnum(entry)}, "
                            f"stopp {fnum(stop)}, mål {fnum(mal)}")
         elif s.get("status") == "BEVAKA":
-            trig = [x.split(": ", 1)[1] for x in s.get("skal", []) if x.startswith("Väntar på trigger")]
+            trig = [re.sub(r"\d+\.\d+|\d{4,}", _exact, x.split(": ", 1)[1])
+                    for x in s.get("skal", []) if x.startswith("Väntar på trigger")]
             if strat == "s3_fundamental":
                 miss = []
                 if not (s.get("steg2_smart_money") or {}).get("uppfyllt"):

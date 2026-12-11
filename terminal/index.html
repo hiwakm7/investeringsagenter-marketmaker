@@ -564,7 +564,7 @@ function renderBlock(b){let h=b.rubrik?`<h4>${esc(b.rubrik)}</h4>`:"";
   else if(b.typ=="lista")h+=(b.punkter||[]).length?`<ul>${b.punkter.map(p=>`<li>${esc(p)}</li>`).join("")}</ul>`:"";
   else if(b.typ=="tabell")h+=(b.rader||[]).length?`<div class="tablewrap"><table><thead><tr>${b.kolumner.map(c=>`<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${b.rader.map(r=>`<tr>${r.map(cell).join("")}</tr>`).join("")}</tbody></table></div>`:"";
   if(b.saknas)h+=`<p class="muted small">${esc(b.saknas)}</p>`;return h}
-function renderAnalysis(a){return `<div class="card" style="margin-bottom:16px"><h3 style="font-size:19px">${esc(a.titel)}</h3><div class="muted small">Skapad ${esc(a.skapad)} · ${esc(a.period_text||"")}</div></div>`+
+function renderAnalysis(a){return `<div class="card" style="margin-bottom:16px"><h3 style="font-size:19px">${esc(a.titel)}</h3><div class="muted small">Skapad ${esc(stamp(a.skapad))} · ${esc(a.period_text||"")}</div></div>`+
   a.avsnitt.map(s=>`<section class="card"><h3>${esc(s.rubrik)}</h3>${(s.block||[]).map(renderBlock).join("")}</section>`).join("")+
   `<p class="disc">${esc(a.disclaimer||"Beslutsunderlag – inte finansiell rådgivning")}</p>`}
 

@@ -25,7 +25,7 @@ DEFAULT_WEIGHTS = {
 
 
 def _sv(x: float, dec: int = 1) -> str:
-    return f"{x:.{dec}f}".replace(".", ",")
+    return ("−" if x < 0 else "") + f"{abs(x):.{dec}f}".replace(".", ",")
 
 
 def _move_z(px: pd.DataFrame, lookback: int = 60) -> float | None:
@@ -130,7 +130,7 @@ def compute_relevance(store, universe, bus, now: pd.Timestamp | None = None) -> 
     names = {}
     for t in tickers:
         px = store.get_prices(t)
-        names[t] = universe.name(t)
+        names[t] = "" if universe.name(t) == t else universe.name(t)
         z = _move_z(px) if not px.empty else None
         if z is not None and abs(z) >= 1:
             add(t, min(w["rorelse_max"], w["rorelse_per_z"] * abs(z)), f"Rörelse {_sv(z)}σ")
@@ -143,7 +143,7 @@ def compute_relevance(store, universe, bus, now: pd.Timestamp | None = None) -> 
     rows = []
     for t, p in pts.items():
         score = float(min(100.0, sum(x for x, _ in p)))
-        rows.append({"ticker": t, "namn": names.get(t, t), "poang": round(score, 1),
+        rows.append({"ticker": t, "namn": names.get(t, ""), "poang": round(score, 1),
                      "skal": [why for _, why in sorted(p, key=lambda x: -x[0])], "huvudinstrument": t in instr})
     rows.sort(key=lambda r: (-r["poang"], not r["huvudinstrument"], r["ticker"]))
     return {"ts": now.isoformat(timespec="seconds"), "rankning": rows,
