@@ -29,8 +29,11 @@ def sentiment(text: str) -> float:
     return 0.0 if p + n == 0 else (p - n) / (p + n)
 
 
-def parse_rss(xml_text: str, ticker: str | None, source: str) -> list[dict]:
-    root = ET.fromstring(xml_text)
+def parse_rss(xml_text: str | bytes, ticker: str | None, source: str) -> list[dict]:
+    # Ta bort ev. BOM/blanksteg före "<?xml" (t.ex. federalreserve.gov) – annars ParseError
+    if isinstance(xml_text, bytes):
+        xml_text = xml_text.decode("utf-8-sig", errors="replace")
+    root = ET.fromstring(xml_text.lstrip("\ufeff \r\n\t"))
     out = []
     for item in root.iter("item"):
         title = (item.findtext("title") or "").strip()
@@ -93,4 +96,4 @@ def fetch_geopolitics(session: requests.Session, limit: int = 20) -> list[dict]:
 def fetch_feed(session: requests.Session, url: str, label: str | None = None) -> list[dict]:
     r = session.get(url, timeout=30)
     r.raise_for_status()
-    return parse_rss(r.text, None, label or url)
+    return parse_rss(r.content, None, label or url)

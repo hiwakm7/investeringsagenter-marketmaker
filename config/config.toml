@@ -117,7 +117,7 @@ SEDP3MSTIBORDELAYC = "STIBOR 3 mån (%)"
 [macro.url_series.SE_KPIF]
 name      = "Sverige KPIF årstakt (%)"
 source    = "SCB"
-url       = "https://statistikdatabasen.scb.se/api/v2/tables/TAB6590/data?lang=sv&valueCodes[ContentsCode]=*&valueCodes[Tid]=*"
+url       = "https://statistikdatabasen.scb.se/api/v2/tables/TAB6590/data?lang=sv&valueCodes[ContentsCode]=000007ZN&valueCodes[Tid]=*"
 transform = "yoy"
 [macro.url_series.SE_ARBETSLOS]
 name   = "Sverige arbetslöshet, säsongrensad (%)"
@@ -126,7 +126,7 @@ url    = "https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/un
 [macro.url_series.SE_HIKP]
 name   = "Sverige HIKP-inflation (%)"
 source = "EUROSTAT"
-url    = "https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/prc_hicp_manr?geo=SE&coicop=CP00&unit=RCH_A&lang=en"
+url    = "https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/prc_hicp_minr?geo=SE&coicop18=TOTAL&unit=RCH_A&lang=en"
 
 # ---------------------------------------------------------------------
 #  Datainsamling (agent 02) – hur ofta varje del uppdateras

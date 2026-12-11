@@ -72,7 +72,9 @@ def _scb_period(code: str) -> pd.Timestamp:
 def fetch_scb(session: requests.Session, url: str) -> pd.Series:
     """Hämtar en tabell från SCB PxWebApi 2 (json-stat2). Alla dimensioner utom tid
     måste vara låsta till exakt ett värde i URL:en."""
-    if "outputformat" not in url.lower():
+    # SCB behöver outputFormat=json-stat2. Eurostat svarar redan i json-stat2 och tolkar
+    # okända parametrar som dimensioner (HTTP 400), så där läggs den inte till.
+    if "outputformat" not in url.lower() and "ec.europa.eu" not in url.lower():
         url += ("&" if "?" in url else "?") + "outputFormat=json-stat2"
     r = session.get(url, timeout=60)
     r.raise_for_status()
@@ -83,7 +85,7 @@ def parse_jsonstat2(j: dict) -> pd.Series:
     dims, sizes, values = j["id"], j["size"], j["value"]
     time_dims = j.get("role", {}).get("time") or [d for d in dims if d.lower() in ("tid", "time")]
     if not time_dims:
-        raise ValueError("Hittar ingen tidsdimension i SCB-svaret")
+        raise ValueError("Hittar ingen tidsdimension i json-stat2-svaret")
     tdim = time_dims[0]
     for d, n in zip(dims, sizes):
         if d != tdim and n != 1:
