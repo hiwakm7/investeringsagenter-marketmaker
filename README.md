@@ -1,0 +1,145 @@
+# Investeringsagenter
+
+Sju samarbetande agenter samlar in marknads-, makro-, flödes- och insynsdata. De kör dina tre
+strategier, granskar varje förslag kritiskt och meddelar dig: notiser i realtid och en
+veckorapport via e-post varje söndag kl. 10:00.
+
+> Systemet ger **beslutsunderlag, inte råd**, och lägger inga order. Du fattar alla beslut själv.
+
+## Agenterna
+
+| Agent | Roll | Gör |
+|---|---|---|
+| **00** Projektledare | Sammanställer | Rapport varje timme + notiser var 5:e minut (volym, signaler, insyn) |
+| **01** Riskmanager | Djävulens advokat | Ramkontroll, datakvalitet, makroregim, motargument mot varje förslag, positionsstorlek |
+| **02** Datainsamlare | Data | Kurser, 5m/1h-staplar, nyckeltal, nyheter, makro, kalender, optioner, mörkpool, insynshandel |
+| **03** Analytiker | Analys | Volymlarm var 5:e min; teknisk bild, marknadsbredd, makro, prognoser och diagram varje timme |
+| **04** Drift | Underhåll | Kör allt dygnet runt, omförsök, kretsbrytare, hälsokontroll, larm |
+| **05** Strategi | Backtest + signaler | Strategi 1–3, backtest (in-/out-of-sample) och facit-journal |
+| **06** Veckorapportör | E-post | Veckans arbete varje söndag 10:00 |
+
+## Dina strategier (agent 05)
+
+| | Strategi 1 – Intradag | Strategi 2 – Swing | Strategi 3 – Fundamental |
+|---|---|---|---|
+| Tidsram | 5 min | 4H, dag, vecka | dag |
+| Nivåer / urval | Asien/London/NY-session, PDH/PDL, CPI/NFP/FOMC | föreg. dag/vecka/månad/kvartal + nyhetsstaplar | undervärdering mot sektor och egen historik |
+| Bekräftelse | svep med veke (kroppen får inte stänga bortom), SMT mot korrelerat par, IFVG | samma | ovanliga optioner + mörkpool/insyn/13F |
+| Kontext | – | OPEX, gamma-nivåer, 0DTE, geopolitik, makrokalender | värdefälla eller katalysator i nyheterna |
+| Backtest | ja (gratisdata ≈ 60 dagar 5m, växer över tid) | ja (4H ≈ 2 år, dag/vecka sedan 2005) | nej → följs framåt i facit |
+
+SMT-par: NQ↔ES, QQQ↔SPY, GC↔SI, Brent↔WTI, BTC↔ETH. Stopp, mål och tidsgräns finns inte i din
+beskrivning. Standardvärdena (stopp bortom veken, mål 2R/3R) ändrar du i `config/config.toml`.
+
+## Data och API:er
+
+| Källa | Data | Nyckel |
+|---|---|---|
+| Yahoo Finance (+ yfinance) | kurser, 5m/1h-staplar, nyckeltal, optionskedjor, 13F | nej |
+| Wikipedia | S&P 500, Nasdaq 100, OMXS30 (uppdateras varje vecka) | nej |
+| FRED | Fed-ränta, KPI, PCE, arbetslöshet, NFP, statsräntor; tider för KPI/NFP/FOMC | **gratis nyckel rekommenderas** |
+| Riksbanken SWEA | styrränta, statsobligationer, STIBOR | valfri |
+| SCB PxWebApi 2 / Eurostat | KPIF, arbetslöshet och HIKP för Sverige | nej |
+| SEC EDGAR | insynshandel USA (Form 4), historiskt P/E | nej (kontaktadress krävs) |
+| Finansinspektionen | insynshandel Sverige | nej |
+| FINRA | mörkpool-proxy (blankningsvolym utanför börs) | nej |
+| Google News, Fed RSS | nyheter, geopolitik | nej |
+| Gmail SMTP / ntfy | e-post och push-notiser | applösenord |
+
+## Terminalen
+En lokal webbpanel som visar allt agenterna gör. Den uppdateras automatiskt var 30:e sekund.
+```
+python main.py terminal            # bara terminalen  -> http://localhost:8050
+python main.py daemon --terminal   # agenterna dygnet runt + terminalen
+```
+Flikar: **Översikt** (agenternas status, risk, godkända signaler, volymlarm, fel, datatäckning) ·
+**Signaler** (alla förslag med skäl, riskmanagerns invändningar och backtest) · **Diagram**
+(ljusstakar 5m/60m/4h/dag/vecka med likviditetsnivåer, affärer, stopp och mål; scrolla för att
+zooma, dra för att panorera) · **Marknad** (alla ~560 symboler, sorterbart) · **Makro** (serier,
+räntebesked, räntekurvor, kalender, prognoser och hur träffsäkra de varit) · **Nyheter** ·
+**Insynshandel** · **Facit** · **Logg** · **Rapporter**.
+
+Terminalen behöver inga extra paket och fungerar utan internet. Den nås bara från din egen dator.
+Vill du nå den från mobilen i hemnätverket startar du med `--host 0.0.0.0` och sätter
+`TERMINAL_TOKEN` i `.env`.
+
+## Historik bakåt och framåt
+Alla agenter arbetar på samma databas, som fylls bakåt i tiden vid start och sedan byggs på framåt:
+
+| Data | Bakåt vid start | Framåt |
+|---|---|---|
+| Dagskurser och makro | sedan 2005 | varje timme / var 12:e timme |
+| 5-minutersstaplar / 60-minutersstaplar | 60 dagar / 2 år (Yahoos gräns) | sparas för alltid, så historiken växer |
+| CPI/NFP/FOMC-kalender | sedan 2005 (med FRED-nyckel) | inklusive kommande datum |
+| Insynshandel USA + Sverige | 1 år (fylls på gradvis) | varje timme |
+| Mörkpool-proxy (FINRA) | 1 år (15 dagar per körning) | dagligen |
+| Gamma-nivåer, optionsflöden | – (finns inte gratis) | sparas dagligen och används i backtestet när de finns |
+| Prognoser | – | sparas varje månad och jämförs mot utfallet |
+| Signaler | backtest på all historik | facit-journal; riskmanagern väger in hur strategin går i verkligheten |
+
+Fliken Översikt → *Datatäckning* visar exakt hur långt bakåt varje källa går just nu.
+
+## Kom igång
+
+```bash
+python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env            # fyll i e-post, applösenord, SEC-kontakt och FRED-nyckel
+python main.py kontroll         # testar alla API:er och visar vad som saknas
+python main.py --demo run       # testkör allt med påhittad data
+python -m pytest -q             # 21 tester
+python main.py run              # första riktiga körningen (laddar ner historik, ca 10–15 min)
+python main.py daemon           # dygnet runt
+```
+
+### Notiser
+Du får notis om:
+* **ovanlig volym** i någon av dina symboler: dagens volym ≥ 2,5× normalt för alla bolag, och för
+  huvudinstrumenten även intradag (≥ 3× normalt vid samma klockslag, eller en 5-minutersspik ≥ 6×)
+* **nya köp-/säljsignaler** som passerat riskgranskningen, med entry, stopp och mål
+* **större insynsaffärer** i bevakade bolag (≥ 1 M USD / 5 M SEK)
+
+Notiserna går till e-post (`EMAIL_TO` i `.env`). För push till mobilen installerar du appen
+**ntfy**, hittar på ett hemligt ämnesnamn och skriver in det i `[notify].ntfy_topic`.
+
+## Köra med Claude
+Claude-chatten kan inte köra systemet dygnet runt: miljön där har inget internet, och program
+stängs av efter några minuter. Kör det i stället på din egen dator, med Claude Code som hjälp:
+
+1. Installera **Python 3.11 eller nyare** från python.org. På Windows: kryssa i *Add python.exe to PATH*.
+2. Installera **Claude Desktop** och öppna fliken **Code** (kräver betalplan). Du kan också installera
+   Claude Code i terminalen: `curl -fsSL https://claude.ai/install.sh | bash` (macOS/Linux) eller
+   `irm https://claude.ai/install.ps1 | iex` (Windows PowerShell).
+3. Packa upp `investeringsagenter.zip`, till exempel till `Dokument/investeringsagenter`.
+4. Välj mappen i Claude Code (eller kör `cd` till mappen och skriv `claude`).
+5. Be Claude: *"Skapa en virtuell miljö, installera requirements.txt och kör python -m pytest -q."*
+6. Kopiera `.env.example` till `.env` och fyll i nycklarna själv: e-post, Gmail-applösenord,
+   SEC-kontaktadress och FRED-nyckel.
+7. Be Claude: *"Kör python main.py kontroll och hjälp mig rätta det som är FEL."*
+8. Be Claude: *"Kör python main.py run"*. Första körningen laddar ner historiken och tar 10–20 minuter.
+9. Be Claude: *"Starta python main.py daemon --terminal i bakgrunden"* och öppna http://localhost:8050.
+10. För dygnet runt-drift utan att din dator är igång: be Claude sätta upp Docker
+    (`deploy/docker-compose.yml`) på en server, NAS eller Raspberry Pi.
+
+## Köra dygnet runt
+Datorn måste vara igång: använd en server, NAS, Raspberry Pi eller molnmaskin.
+* Docker: `docker compose -f deploy/docker-compose.yml up -d --build`
+* Linux: `deploy/investeringsagenter.service`
+
+## Kommandon
+```
+python main.py run | daemon [--terminal] | terminal | status | kontroll | testmejl
+python main.py agent 05
+python main.py veckorapport [--skicka]
+```
+
+## Viktiga begränsningar
+* **Fördröjd data:** Yahoos terminsdata kan vara fördröjd ca 10–15 min. För att faktiskt handla
+  intradagssignaler (strategi 1) behövs realtidsdata från din mäklare (t.ex. IBKR) eller en betald källa.
+* **Optionsflöden:** sweeps, block och mörkpoolsaffärer i realtid kräver betalda källor (Unusual
+  Whales, Polygon, Cboe). Här används gratisproxys: volym/OI, FINRA-fil och 13F.
+* **Svenska bolag i strategi 3:** Yahoo har inga svenska optionsdata, så strategi 3 kan i praktiken
+  bara ge signaler för amerikanska bolag. Svensk insynshandel används ändå som bekräftelse.
+* **Matchning av FI-namn:** emittentnamn matchas automatiskt mot OMXS30. Missade bolag lägger du
+  till under `[insider].fi_name_overrides`.
+* **Överlevnadsbias:** backtest på dagens indexmedlemmar. Agent 01 påpekar det i varje rapport.
