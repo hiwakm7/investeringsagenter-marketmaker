@@ -21,7 +21,7 @@ log = logging.getLogger("källa.universum")
 INDEX_SOURCES = {
     # namn: (url, möjliga kolumnnamn för symbol, rimligt antal bolag)
     "sp500": ("https://en.wikipedia.org/wiki/List_of_S%26P_500_companies", ("Symbol", "Ticker"), (480, 520)),
-    "nasdaq100": ("https://en.wikipedia.org/wiki/Nasdaq-100", ("Ticker", "Symbol"), (95, 110)),
+    "nasdaq100": ("https://en.wikipedia.org/wiki/List_of_NASDAQ-100_companies", ("Ticker", "Symbol"), (95, 110)),
     "omxs30": ("https://en.wikipedia.org/wiki/OMX_Stockholm_30", ("Ticker", "Symbol"), (28, 32)),
 }
 NAME_COLS = ("Security", "Company", "Bolag")
@@ -46,7 +46,9 @@ def fetch_constituents(session: requests.Session, index: str) -> pd.DataFrame:
     r = session.get(url, timeout=30)
     r.raise_for_status()
     for t in pd.read_html(io.StringIO(r.text)):
-        t.columns = [str(c[-1] if isinstance(c, tuple) else c).strip() for c in t.columns]
+        # Ta bort fotnoter som "[2]" ur kolumnnamn, t.ex. "ICB Industry[2]" -> "ICB Industry"
+        t.columns = [re.sub(r"\[[^\]]*\]", "", str(c[-1] if isinstance(c, tuple) else c)).strip()
+                     for c in t.columns]
         sym = next((c for c in sym_cols if c in t.columns), None)
         if sym and lo <= len(t) <= hi:
             name = next((c for c in NAME_COLS if c in t.columns), None)
@@ -84,6 +86,10 @@ class Universe:
     def _due(self) -> bool:
         upd = self._data.get("updated")
         if not upd or not self._data.get("members"):
+            return True
+        # Ett index som saknas (t.ex. för att hämtningen fallerade förra gången) ska hämtas direkt
+        members = self._data.get("members", {})
+        if any(not members.get(idx) for idx in self.cfg.get_path("universe.index_members", [])):
             return True
         days = self.cfg.get_path("universe.refresh_members_days", 7)
         return datetime.now(timezone.utc) - datetime.fromisoformat(upd) >= timedelta(days=days)
