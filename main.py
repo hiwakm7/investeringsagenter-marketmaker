@@ -9,6 +9,8 @@
     python main.py kontroll            # testa alla API:er och inställningar
     python main.py terminal            # öppna terminalen på http://localhost:8050
     python main.py daemon --terminal   # agenterna dygnet runt + terminalen
+    python main.py cloud-run           # EN körning i Claude Code i molnet (hämtar/sparar tillstånd på grenen data-state)
+    python main.py export-terminal     # terminalen som fristående fil: site/index.html
     Lägg till --demo för syntetisk data utan nätverk.
 """
 from __future__ import annotations
@@ -65,7 +67,19 @@ def main(argv=None) -> int:
     sub.add_parser("testmejl")
     sub.add_parser("status")
     sub.add_parser("kontroll")
+    sub.add_parser("export-terminal")
+    c = sub.add_parser("cloud-run")
+    c.add_argument("--no-push", action="store_true", help="spara inte tillståndet till GitHub (för test)")
     args = ap.parse_args(argv)
+    state_info = None
+    if args.cmd == "cloud-run":                       # hämta databasen INNAN något öppnar den
+        from core.config import PROJECT_ROOT
+        from core.state import repo_root, restore_state
+        cfg0 = load_config(args.config, demo=True if args.demo else None)
+        try:
+            state_info = restore_state(repo_root(PROJECT_ROOT), cfg0.path("general.db_path"))
+        except Exception as e:  # noqa: BLE001
+            state_info = {"status": f"kunde inte återställa: {e}"}
     ctx = build_context(args)
 
     if args.cmd == "run":
@@ -101,6 +115,13 @@ def main(argv=None) -> int:
                        "<p>E-posten fungerar. Veckorapporten kommer varje söndag kl. 10:00.</p>")
         print(f"Testmejl skickat till {to}")
         return 0
+    if args.cmd == "export-terminal":
+        from core.config import PROJECT_ROOT
+        from terminal.export import export_terminal
+        print(export_terminal(ctx, PROJECT_ROOT / "site" / "index.html"))
+        return 0
+    if args.cmd == "cloud-run":
+        return cloud_run(ctx, state_info, push=not args.no_push)
     if args.cmd == "kontroll":
         from core.healthcheck import run_checks
         from core.http import make_session
@@ -109,6 +130,47 @@ def main(argv=None) -> int:
         print(ctx.store.get_heartbeats().to_string(index=False))
         return 0
     return 1
+
+
+def cloud_run(ctx, state_info, push: bool = True) -> int:
+    """En komplett körning i molnet: agenterna → ev. veckorapport → terminal → spara tillstånd."""
+    import json
+    from core.config import PROJECT_ROOT
+    from core.state import repo_root, save_state
+    from terminal.export import export_terminal
+    print(f"Tillstånd: {state_info}")
+    results = [AGENTS[aid](ctx).run() for aid in PIPELINE]
+    sup = Supervisor(ctx, AGENTS)
+    weekly = None
+    if sup.weekly_due():
+        r = AGENTS["06"](ctx).run()
+        weekly = r.ok
+        if r.ok:
+            ctx.store.job_done("veckorapport")
+    site = PROJECT_ROOT / "site" / "index.html"
+    try:
+        exp = export_terminal(ctx, site)
+    except Exception as e:  # noqa: BLE001
+        exp = {"fel": f"{type(e).__name__}: {e}"}
+    try:
+        saved = save_state(repo_root(PROJECT_ROOT), ctx.config.path("general.db_path"), site,
+                           ctx.reports_dir, push=push)
+    except Exception as e:  # noqa: BLE001
+        saved = {"fel": f"{type(e).__name__}: {e}"}
+    sig = ctx.bus.latest("signal.proposal")
+    since = (__import__("pandas").Timestamp.now(tz="UTC") - __import__("pandas").Timedelta(hours=2)).isoformat()
+    summary = {
+        "agenter": {r.agent_id: ("OK" if r.ok else f"FEL: {r.error}") for r in results},
+        "veckorapport": weekly,
+        "signaler": sig.payload.get("sammanfattning") if sig else None,
+        "godkanda_senaste_2h": [m.payload.get("ticker") + " " + str(m.payload.get("slutligt_forslag"))
+                                for m in ctx.bus.recent("signal.approved", since=since)],
+        "volymlarm_senaste_2h": sum(len(m.payload.get("larm", [])) for m in ctx.bus.recent("volume.alert", since=since)),
+        "terminal": exp, "tillstand": saved,
+    }
+    print("\n=== SAMMANFATTNING ===\n" + json.dumps(summary, ensure_ascii=False, indent=1, default=str))
+    ok = all(r.ok for r in results) and "fel" not in saved
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

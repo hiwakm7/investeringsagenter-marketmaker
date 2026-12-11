@@ -87,7 +87,7 @@ pip install -r requirements.txt
 cp .env.example .env            # fyll i e-post, applösenord, SEC-kontakt och FRED-nyckel
 python main.py kontroll         # testar alla API:er och visar vad som saknas
 python main.py --demo run       # testkör allt med påhittad data
-python -m pytest -q             # 21 tester
+python -m pytest -q             # 23 tester
 python main.py run              # första riktiga körningen (laddar ner historik, ca 10–15 min)
 python main.py daemon           # dygnet runt
 ```
@@ -102,7 +102,23 @@ Du får notis om:
 Notiserna går till e-post (`EMAIL_TO` i `.env`). För push till mobilen installerar du appen
 **ntfy**, hittar på ett hemligt ämnesnamn och skriver in det i `[notify].ntfy_topic`.
 
-## Köra med Claude
+## Köra i Claude Code i molnet (inget att installera)
+1. **Miljö** (claude.ai/code → miljöns inställningar):
+   * *Setup script*: `pip install -r requirements.txt`
+   * *Network access*: **Limited**, kryssa i *Allow package managers* och lägg till under *Allowed domains*:
+     `query1.finance.yahoo.com, query2.finance.yahoo.com, fc.yahoo.com, feeds.finance.yahoo.com, fred.stlouisfed.org,
+     api.stlouisfed.org, api.riksbank.se, statistikdatabasen.scb.se, ec.europa.eu, www.sec.gov, data.sec.gov,
+     cdn.finra.org, marknadssok.fi.se, en.wikipedia.org, news.google.com, www.federalreserve.gov, ntfy.sh`
+   * *Environment variables*: `FRED_API_KEY`, `SEC_CONTACT_EMAIL`, `NTFY_TOPIC`
+2. Starta en session och skriv: *"Följ CLAUDE.md. Kör python -m pytest -q, python main.py kontroll och sedan python main.py cloud-run."*
+3. Schemalägg `python main.py cloud-run` (t.ex. varje timme vardagar 08–22) och en söndagskörning kl. 10:00.
+4. Terminalen: grenen **data-state** → `index.html` (ladda ner, eller slå på GitHub Pages för grenen data-state, mapp `/ (root)`).
+   Rapporterna ligger i `reports/` på samma gren. Notiser kommer i appen **ntfy**.
+
+Begränsningar i molnet: körningar högst en gång i timmen (5-minutersstrategin och volymlarm i realtid blir
+fördröjda), ingen levande terminal (en ögonblicksbild per körning) och e-post via SMTP är ofta blockerad.
+
+## Köra med Claude på egen dator
 Claude-chatten kan inte köra systemet dygnet runt: miljön där har inget internet, och program
 stängs av efter några minuter. Kör det i stället på din egen dator, med Claude Code som hjälp:
 
@@ -128,7 +144,7 @@ Datorn måste vara igång: använd en server, NAS, Raspberry Pi eller molnmaskin
 
 ## Kommandon
 ```
-python main.py run | daemon [--terminal] | terminal | status | kontroll | testmejl
+python main.py run | daemon [--terminal] | terminal | cloud-run | export-terminal | status | kontroll | testmejl
 python main.py agent 05
 python main.py veckorapport [--skicka]
 ```

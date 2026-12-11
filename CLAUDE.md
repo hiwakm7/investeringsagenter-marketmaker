@@ -6,3 +6,34 @@
 - Systemet ger beslutsunderlag, inte finansiell rådgivning, och lägger aldrig order.
 - Tillstånd (databasen) sparas mellan körningar på grenen `data-state`, aldrig på main.
 - Svara mig på svenska.
+
+# Snabbstart för Claude Code i molnet
+Allt är redan byggt och testat. Bygg inte om något – kör kommandona nedan.
+
+## Vanliga uppgifter
+| Uppgift | Kommando |
+|---|---|
+| Installera | `pip install -r requirements.txt` |
+| Testa (ska ge 23 gröna) | `python -m pytest -q` |
+| Prova utan nätverk | `python main.py --demo run` |
+| Kontrollera alla API:er | `python main.py kontroll` |
+| **En schemalagd körning** | `python main.py cloud-run` |
+| Veckorapport direkt | `python main.py veckorapport --skicka` |
+| Terminalen som fil | `python main.py export-terminal` |
+
+## Vad `cloud-run` gör
+1. Hämtar databasen från grenen `data-state` (`state/agents.db.gz.*`). Finns den inte laddas all historik ner (15–30 min första gången).
+2. Kör agenterna 02 → 03 → 05 → 01 → 04 → 00. Varje datajobb har eget intervall i `config/config.toml` ([data.refresh_minutes]).
+3. Kör agent 06 (veckorapport) om det är söndag efter 10:00 och den inte redan skickats.
+4. Bygger terminalen som en fristående fil och skickar notiser via ntfy.
+5. Sparar databas + `index.html` + `reports/` som EN commit på `data-state` (force-push). Pusha aldrig data till main.
+Avslutas med en SAMMANFATTNING. Exitkod 1 = någon agent eller sparningen fallerade; läs då `logs/agents.log`.
+
+## Miljövariabler (sätts i molnmiljön, inte i repot)
+`FRED_API_KEY` (KPI/NFP/FOMC-tider), `SEC_CONTACT_EMAIL` (krävs av SEC), `NTFY_TOPIC` (push-notiser).
+Valfritt: `EMAIL_TO`, `EMAIL_USER`, `EMAIL_APP_PASSWORD` (SMTP är ofta blockerat i molnet – då används ntfy).
+
+## Felsökning
+- `kontroll` visar FEL med ProxyError/403 → domänen saknas i miljöns Allowed domains (listan finns i README).
+- En datakälla som fallerar stoppar inte körningen; felet syns i sammanfattningen och i terminalens Logg-flik.
+- Ändra aldrig strategireglerna för att få bort fel – rätta datainsamlingen eller konfigurationen.

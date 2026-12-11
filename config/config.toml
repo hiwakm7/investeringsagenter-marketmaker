@@ -1,0 +1,362 @@
+# =====================================================================
+#  Investeringsagenter – konfiguration
+#  Alla agenter läser denna fil. Hemligheter, nycklar och e-postadresser läggs i .env, inte här.
+#  Kör  python main.py kontroll  för att testa alla API:er.
+# =====================================================================
+
+[general]
+db_path      = "data/agents.db"
+reports_dir  = "reports"
+log_dir      = "logs"
+demo_mode    = false          # true = syntetisk data, inget nätverk (bra för test)
+user_agent   = "investeringsagenter/1.0"
+# SEC (USA) kräver en kontaktadress i varje anrop – den läses från .env
+contact_env  = "SEC_CONTACT_EMAIL"
+
+# ---------------------------------------------------------------------
+#  Universum
+# ---------------------------------------------------------------------
+[universe]
+history_start = "2005-01-01"      # huvudinstrument och makro
+stock_history_years = 3            # aktierna i indexlistorna (~560 st) – räcker för alla aktieanalyser
+# Indexlistor som hämtas automatiskt från Wikipedia (uppdateras varje vecka):
+index_members = ["sp500", "nasdaq100", "omxs30"]
+refresh_members_days = 7
+extra_tickers = []            # egna tillägg, Yahoo-format (svenska aktier slutar på .ST)
+
+# Huvudinstrument (Yahoo-symboler). tradable = false -> indikator, får inga köp/sälj-förslag
+[universe.instruments."NQ=F"]
+name = "Nasdaq 100 E-mini terminskontrakt (NQ)"
+tradable = true
+[universe.instruments."ES=F"]
+name = "S&P 500 E-mini terminskontrakt (ES)"
+tradable = true
+[universe.instruments."QQQ"]
+name = "Invesco QQQ (Nasdaq 100 ETF)"
+tradable = true
+[universe.instruments."^GSPC"]
+name = "S&P 500-index"
+tradable = false
+[universe.instruments."SPY"]
+name = "SPDR S&P 500 ETF (SPY)"
+tradable = true
+[universe.instruments."^VIX"]
+name = "VIX volatilitetsindex"
+tradable = false
+[universe.instruments."DX-Y.NYB"]
+name = "Dollarindex (DXY)"
+tradable = false
+[universe.instruments."^NDX"]
+name = "Nasdaq 100-index"
+tradable = false
+[universe.instruments."^OMX"]
+name = "OMX Stockholm 30-index"
+tradable = false
+[universe.instruments."GC=F"]
+name = "Guld, terminskontrakt (GC)"
+tradable = true
+[universe.instruments."SI=F"]
+name = "Silver, terminskontrakt (SI)"
+tradable = true
+[universe.instruments."BZ=F"]
+name = "Brentolja, terminskontrakt (BZ)"
+tradable = true
+[universe.instruments."CL=F"]
+name = "WTI-olja, terminskontrakt (CL)"
+tradable = true
+[universe.instruments."BTC-USD"]
+name = "Bitcoin (BTCUSD)"
+tradable = true
+[universe.instruments."ETH-USD"]
+name = "Ethereum (SMT-par till Bitcoin)"
+tradable = false
+
+# Dina nuvarande innehav (antal). Används för KÖP/BEHÅLL/SÄLJ i exempelstrategin.
+[portfolio]
+use_holdings = false
+[portfolio.holdings]
+# "AAPL" = 10
+
+# ---------------------------------------------------------------------
+#  Makrodata
+# ---------------------------------------------------------------------
+[macro.fred]
+# Gratis nyckel: fred.stlouisfed.org -> My Account -> API Keys. Läggs i .env som FRED_API_KEY.
+# Utan nyckel hämtas serierna via CSV-export, men nyhetstider (KPI/NFP/FOMC) blir ungefärliga.
+api_key_env = "FRED_API_KEY"
+
+[macro.fred.series]
+DFEDTARU  = "Fed styrränta, övre gräns (%)"
+DFEDTARL  = "Fed styrränta, nedre gräns (%)"
+FEDFUNDS  = "Fed funds effektiv ränta, månad (%)"
+CPIAUCSL  = "USA KPI (index)"
+CPILFESL  = "USA kärn-KPI (index)"
+PCEPILFE  = "USA kärn-PCE (index)"
+UNRATE    = "USA arbetslöshet (%)"
+PAYEMS    = "USA sysselsatta utanför jordbruket, NFP (tusental)"
+DGS3MO    = "USA statsskuldväxel 3 mån (%)"
+DGS2      = "USA statsobligation 2 år (%)"
+DGS5      = "USA statsobligation 5 år (%)"
+DGS10     = "USA statsobligation 10 år (%)"
+DGS30     = "USA statsobligation 30 år (%)"
+T10Y2Y    = "USA räntekurva 10 år minus 2 år (%-enheter)"
+T10YIE    = "USA 10-årig break-even-inflation (%)"
+
+[macro.riksbank]
+api_key_env = "RIKSBANK_API_KEY"   # valfri; utan nyckel gäller lägre anropsgräns
+min_seconds_between_calls = 13
+
+[macro.riksbank.series]
+SECBREPOEFF = "Riksbankens styrränta (%)"
+SEGVB2YC    = "Svensk statsobligation 2 år (%)"
+SEGVB5YC    = "Svensk statsobligation 5 år (%)"
+SEGVB10YC   = "Svensk statsobligation 10 år (%)"
+SEDP3MSTIBORDELAYC = "STIBOR 3 mån (%)"
+
+# Övriga serier i JSON-stat2-format (SCB PxWebApi 2 och Eurostat). transform = "yoy" räknar årstakt av ett index.
+[macro.url_series.SE_KPIF]
+name      = "Sverige KPIF årstakt (%)"
+source    = "SCB"
+url       = "https://statistikdatabasen.scb.se/api/v2/tables/TAB6590/data?lang=sv&valueCodes[ContentsCode]=*&valueCodes[Tid]=*"
+transform = "yoy"
+[macro.url_series.SE_ARBETSLOS]
+name   = "Sverige arbetslöshet, säsongrensad (%)"
+source = "EUROSTAT"
+url    = "https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/une_rt_m?geo=SE&age=TOTAL&sex=T&unit=PC_ACT&s_adj=SA&lang=en"
+[macro.url_series.SE_HIKP]
+name   = "Sverige HIKP-inflation (%)"
+source = "EUROSTAT"
+url    = "https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/prc_hicp_manr?geo=SE&coicop=CP00&unit=RCH_A&lang=en"
+
+# ---------------------------------------------------------------------
+#  Datainsamling (agent 02) – hur ofta varje del uppdateras
+# ---------------------------------------------------------------------
+[market]
+provider = "auto"             # auto = yfinance om installerat, annars Yahoos öppna diagram-API
+pause_between_calls = 0.3     # sekunder mellan anrop (skonsamt mot källan)
+fundamentals_refresh_days = 7
+fundamentals_per_run = 60
+
+[data.refresh_minutes]
+daily_prices  = 60            # dagskurser och volym för alla ~560 symboler
+intraday      = 5             # 5-minutersstaplar för strategi 1 + volymlarm
+hourly_bars   = 60            # 60-minutersstaplar (4H-analys i strategi 2)
+macro         = 720
+events        = 720           # KPI/NFP/FOMC-kalender
+options       = 240           # gamma-nivåer och ovanlig optionsaktivitet
+darkpool      = 720           # FINRA-filen publiceras efter 18:00 New York-tid
+insider       = 60            # insynshandel USA + Sverige
+news          = 60
+geopolitics   = 60
+
+[news]
+max_per_ticker = 15
+max_tickers_per_run = 40
+macro_feeds = [
+  "https://www.federalreserve.gov/feeds/press_monetary.xml",
+]
+
+[events]
+# FRED release-id: 10 = Consumer Price Index, 50 = Employment Situation (NFP), 101 = FOMC Press Release
+fred_release_ids = { CPI = 10, NFP = 50, FOMC = 101 }
+times_new_york   = { CPI = "08:30", NFP = "08:30", FOMC = "14:00" }
+# Reserv om FRED-nyckel saknas: FOMC-beslutsdagar (andra mötesdagen), källa federalreserve.gov
+fomc_decision_days = [
+  "2024-01-31", "2024-03-20", "2024-05-01", "2024-06-12", "2024-07-31", "2024-09-18", "2024-11-07", "2024-12-18",
+  "2025-01-29", "2025-03-19", "2025-05-07", "2025-06-18", "2025-07-30", "2025-09-17", "2025-10-29", "2025-12-10",
+  "2026-01-28", "2026-03-18", "2026-04-29", "2026-06-17", "2026-07-29", "2026-09-16", "2026-10-28", "2026-12-09",
+  "2027-01-27", "2027-03-17", "2027-04-28", "2027-06-09", "2027-07-28", "2027-09-15", "2027-11-17",
+]
+
+[options]
+# Optionsdata hämtas för ETF:er och mappas till instrumentet (nivåerna skalas om med kursförhållandet)
+proxies = { "NQ=F" = "QQQ", "QQQ" = "QQQ", "ES=F" = "SPY", "SPY" = "SPY", "GC=F" = "GLD", "SI=F" = "SLV", "CL=F" = "USO", "BZ=F" = "USO", "BTC-USD" = "IBIT" }
+max_expirations = 6
+
+[insider]
+lookback_days       = 90
+sec_feed_pages      = 4        # SEC:s löpande Form 4-flöde, 100 poster per sida
+fi_days_per_run     = 3        # Finansinspektionen: antal publiceringsdagar bakåt per körning
+# Om ett svenskt bolagsnamn inte matchas automatiskt, lägg till: "Emittent hos FI" = "TICKER.ST"
+fi_name_overrides = { }
+
+# ---------------------------------------------------------------------
+#  Historik – hur långt bakåt data fylls på (sedan byggs allt på framåt automatiskt)
+# ---------------------------------------------------------------------
+[history]
+insider_days              = 365   # insynshandel USA + Sverige
+insider_backfill_per_run  = 15    # antal amerikanska bolag vars insynshistorik hämtas per körning
+darkpool_days             = 365   # FINRA (finns sedan 2018)
+intraday_keep_days        = 365   # 5-minutersstaplar sparas så här länge (60-minuters sparas alltid)
+
+# ---------------------------------------------------------------------
+#  Notiser (ovanlig volym, nya signaler, insynsköp, larm)
+# ---------------------------------------------------------------------
+[notify]
+email            = true        # skickas till adressen i .env (EMAIL_TO)
+# Push till mobilen: installera appen "ntfy" och prenumerera på ett eget hemligt ämnesnamn
+ntfy_topic       = ""          # t.ex. "investeringsagenter-8f3k2x" (lämna tomt = av)
+ntfy_server      = "https://ntfy.sh"
+webhook          = ""          # Slack/Discord-URL (valfritt)
+volume_alerts    = true
+signal_alerts    = true        # nya köp/sälj från strategi 1–3 som passerat riskgranskningen
+insider_alerts   = true        # stora insynsköp/-försäljningar i bevakade bolag
+insider_min_value_usd = 1000000
+insider_min_value_sek = 5000000
+
+[volume_alerts]
+daily_ratio        = 2.5       # dagens volym ≥ 2,5 × snittet senaste 20 dagarna
+daily_min_avg      = 10000     # ignorera mycket illikvida papper
+intraday_ratio     = 3.0       # ackumulerad volym idag ≥ 3 × normalt vid samma klockslag
+bar_spike_ratio    = 6.0       # enskild 5-minutersstapel ≥ 6 × normalt vid samma klockslag
+lookback_days      = 20
+
+# ---------------------------------------------------------------------
+#  Strategier (agent 05)
+# ---------------------------------------------------------------------
+[strategy]
+active = ["s1_intraday", "s2_swing", "s3_fundamental"]   # "exempel_sma" finns kvar som jämförelse
+name = "exempel_sma"
+[strategy.params]
+fast = 50
+slow = 200
+use_macro_filter = true
+
+# SMT-par: korrelerade instrument som jämförs vid svep
+[strategies.smt_pairs]
+"NQ=F" = "ES=F"
+"ES=F" = "NQ=F"
+"QQQ"  = "SPY"
+"SPY"  = "QQQ"
+"GC=F" = "SI=F"
+"SI=F" = "GC=F"
+"BZ=F" = "CL=F"
+"CL=F" = "BZ=F"
+"BTC-USD" = "ETH-USD"
+
+[strategies.s1_intraday]
+refresh_minutes   = 5
+instruments       = ["NQ=F", "ES=F", "QQQ", "SPY", "GC=F", "SI=F", "BZ=F", "CL=F", "BTC-USD"]
+timeframe         = "5m"
+# Sessioner i New York-tid (CME-handelsdag börjar 18:00)
+sessions          = { asia = ["20:00", "00:00"], london = ["02:00", "05:00"], new_york = ["09:30", "16:00"] }
+use_pdh_pdl       = true
+use_news_levels   = true
+news_events       = ["CPI", "NFP", "FOMC"]
+news_window_minutes = 15        # nyhetsnivå = high/low första 15 min efter publicering
+level_days        = 1           # nivån gäller resten av dagen + 1 handelsdag
+body_rule         = "close"     # "close": stängningen får inte passera nivån, "body": inte heller öppningen
+require_smt       = true
+fvg_lookback_bars = 30
+max_bars_to_trigger = 24        # IFVG måste komma inom 2 timmar efter svepet (5m)
+# Stopp/mål/tid finns inte i strategibeskrivningen – standardvärden (ändra fritt):
+stop_buffer_pct   = 0.0005      # stopp strax bortom svepets veke
+rr                = 2.0         # mål = 2 × risken
+max_hold_bars     = 96          # stäng efter 8 timmar
+cost_pct          = 0.0002      # courtage + slippage per sida
+risk_per_trade    = 0.005       # 0,5 % av kapitalet riskeras per affär
+live_window_bars  = 2
+
+[strategies.s2_swing]
+refresh_minutes   = 60
+instruments       = ["NQ=F", "ES=F", "QQQ", "SPY", "GC=F", "SI=F", "BZ=F", "CL=F", "BTC-USD"]
+timeframes        = ["4h", "1d", "1wk"]
+news_events       = ["CPI", "NFP", "FOMC"]
+body_rule         = "close"
+require_smt       = true
+fvg_lookback_bars = 20
+max_bars_to_trigger = 10
+stop_buffer_pct   = 0.001
+rr                = 3.0
+max_hold_bars     = 30
+cost_pct          = 0.0003
+risk_per_trade    = 0.01
+live_window_bars  = 1
+level_periods     = 1
+opex_window_days  = 3
+gex_proximity_pct = 0.005
+geopolitics_hours = 48
+geopolitics_threshold = 3
+
+[strategies.s3_fundamental]
+refresh_minutes    = 60
+discount_vs_sector = 0.2        # minst 20 % billigare än sektorns median
+min_score          = 3
+max_candidates     = 40
+min_confirmations  = 1          # minst en av mörkpool/insyn/13F ska bekräfta optionsflödet
+require_catalyst   = true
+unusual_vol_oi_ratio = 2.0
+min_option_volume  = 500
+block_premium_usd  = 250000
+# Uppföljning i facit (strategin saknar exitregler): stopp −15 %, mål +30 %, max 60 dagar
+journal_stop_pct   = 0.15
+journal_target_pct = 0.30
+journal_max_days   = 60
+
+[backtest]
+initial_capital  = 100000
+commission_pct   = 0.0005
+slippage_pct     = 0.0005
+train_fraction   = 0.7
+risk_free_series = "DGS3MO"
+
+# ---------------------------------------------------------------------
+#  Riskramar (agent 01)
+# ---------------------------------------------------------------------
+[risk]
+max_position_pct        = 0.10
+max_total_exposure      = 1.00
+max_backtest_drawdown   = 0.35
+min_trades_backtest     = 10
+suspicious_sharpe       = 3.0
+oos_sharpe_min_ratio    = 0.5
+stale_days_daily        = 6
+stale_days_monthly      = 75
+max_jump_sigma          = 10
+rsi_overbought          = 75
+rsi_oversold            = 25
+extended_above_sma200   = 0.25
+min_history_days_intraday = 20
+min_forward_trades      = 10     # antal avslutade förslag i facit innan framåttestet vägs in
+
+# ---------------------------------------------------------------------
+#  Drift (agent 04)
+# ---------------------------------------------------------------------
+[ops]
+loop_sleep_seconds       = 20
+max_retries              = 2
+backoff_base_seconds     = 20
+circuit_breaker_failures = 5
+circuit_cooldown_seconds = 1800
+keep_messages_days       = 30
+min_free_disk_mb         = 500
+alert_webhook            = ""
+alert_email              = true
+
+[ops.intervals_seconds]
+"02" = 300      # datainsamling (varje deljobb har eget intervall ovan)
+"03" = 300      # volymlarm var 5:e min, full analys varje timme
+"05" = 300
+"01" = 300
+"04" = 900
+"00" = 300      # notiser var 5:e min, full rapport varje timme
+
+# ---------------------------------------------------------------------
+#  Veckorapport (agent 06) och e-post
+# ---------------------------------------------------------------------
+[schedule.weekly_report]
+enabled        = true
+weekday        = 6            # 0 = måndag … 6 = söndag
+hour           = 10
+minute         = 0
+timezone       = "Europe/Stockholm"
+catch_up_hours = 24
+
+[email]
+# Mottagare, avsändare och applösenord läses från .env
+to_env       = "EMAIL_TO"
+user_env     = "EMAIL_USER"
+password_env = "EMAIL_APP_PASSWORD"
+from_name    = "Investeringsagenter"
+smtp_host    = "smtp.gmail.com"
+smtp_port    = 587

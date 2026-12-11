@@ -1,0 +1,21 @@
+# systemd-tjänst för Linux-server/Raspberry Pi. Startar om automatiskt om processen dör.
+# Installera:
+#   sudo cp deploy/investeringsagenter.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now investeringsagenter
+#   journalctl -u investeringsagenter -f        # följ loggen
+[Unit]
+Description=Investeringsagenter (agent 00-06)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=%i
+WorkingDirectory=/opt/investeringsagenter
+EnvironmentFile=/opt/investeringsagenter/.env
+ExecStart=/opt/investeringsagenter/.venv/bin/python main.py daemon --terminal
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

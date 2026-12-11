@@ -1,0 +1,416 @@
+"""Agent 02 – Datainsamlare.
+
+Körs var 5:e minut; varje deljobb har ett eget intervall ([data.refresh_minutes] i config):
+  * indexlistor (S&P 500, Nasdaq 100, OMXS30) – varje vecka
+  * dagskurser och volym för alla symboler – varje timme
+  * 5-minutersstaplar (strategi 1 + volymlarm) och 60-minutersstaplar (strategi 2)
+  * makro: Fed/Riksbanken/räntor/KPI/arbetslöshet (FRED, Riksbanken, SCB, Eurostat)
+  * händelsekalender: KPI, NFP, FOMC (FRED) och OPEX
+  * optioner: gamma-nivåer för index-/råvaru-ETF:er, ovanligt optionsflöde för kandidater (strategi 3)
+  * mörkpool-proxy (FINRA), insynshandel USA (SEC Form 4) och Sverige (Finansinspektionen), 13F
+  * nyckeltal, nyheter, geopolitiska rubriker
+Ett deljobb som fallerar stoppar inte de andra; felen rapporteras till agent 01 och 04.
+"""
+from __future__ import annotations
+
+import time
+
+import pandas as pd
+
+from core.base_agent import BaseAgent
+from core.bus import DATA_UPDATE, SIGNALS
+from core.http import make_session
+from data_sources import demo, events, flows, insider, macro, market, news, options
+
+INSIDER_NEW = "insider.new"
+
+
+class Agent02Datainsamlare(BaseAgent):
+    agent_id = "02"
+    name = "Datainsamlare"
+    role = "Hämtar kurser, bolagsrapporter, nyckeltal, nyheter, insynshandel och makrodata"
+
+    JOBS = ["universe", "daily_prices", "intraday", "hourly_bars", "macro", "events", "fundamentals",
+            "options", "darkpool", "insider", "news", "geopolitics"]
+    DEFAULT_MIN = {"universe": 60 * 24, "daily_prices": 60, "intraday": 5, "hourly_bars": 60, "macro": 720,
+                   "events": 720, "fundamentals": 60, "options": 240, "darkpool": 720, "insider": 60,
+                   "news": 60, "geopolitics": 60}
+
+    def step(self, force: bool = False, only: list[str] | None = None) -> dict:
+        self.session = make_session(self.cfg.user_agent())
+        self.errors: list[dict] = []
+        self.pause = 0 if self.ctx.demo else self.cfg.get_path("market.pause_between_calls", 0.3)
+        mins = {**self.DEFAULT_MIN, **self.cfg.get_path("data.refresh_minutes", {})}
+        results: dict = {}
+        for job in only or self.JOBS:
+            if not force and not self.store.job_due(f"02:{job}", mins[job] / 60):
+                continue
+            t0 = time.time()
+            try:
+                results[job] = getattr(self, f"_job_{job}")()
+                self.store.job_done(f"02:{job}")
+            except Exception as e:  # noqa: BLE001 – ett jobb får inte stoppa de andra
+                self._err(job, "jobb", e)
+            self.log.info("Jobb %s klart på %.1fs", job, time.time() - t0)
+        summary = {"jobb": results, "fel": self.errors[:100], "antal_fel": len(self.errors)}
+        if results:
+            self.send("*", DATA_UPDATE, summary, severity="warning" if self.errors else "info")
+        if results and self.errors and all(e["typ"] == "jobb" for e in self.errors) and len(self.errors) >= len(results):
+            raise RuntimeError("Alla datajobb misslyckades – kontrollera nätverk/källor")
+        return {"korda_jobb": list(results), "antal_fel": len(self.errors)}
+
+    # ------------------------------------------------------------------ hjälp
+    def _start_for(self, last: str | None, overlap_days: int = 10) -> str:
+        if not last:
+            return self.cfg.get_path("universe.history_start", "2005-01-01")
+        return (pd.Timestamp(last) - pd.Timedelta(days=overlap_days)).strftime("%Y-%m-%d")
+
+    def _err(self, kind: str, item: str, e: Exception) -> None:
+        self.log.warning("%s %s misslyckades: %s", kind, item, e)
+        self.errors.append({"typ": kind, "objekt": item, "fel": f"{type(e).__name__}: {e}"[:300]})
+
+    def _sleep(self):
+        if self.pause:
+            time.sleep(self.pause)
+
+    def _intraday_symbols(self) -> list[str]:
+        s1 = self.cfg.get_path("strategies.s1_intraday.instruments", [])
+        pairs = self.cfg.get_path("strategies.smt_pairs", {})
+        syms = list(self.ctx.universe.instruments) + s1 + [pairs[t] for t in s1 if t in pairs]
+        return list(dict.fromkeys(syms))
+
+    def _s3_candidates(self) -> list[str]:
+        last = self.bus.latest(SIGNALS)
+        return (last.payload.get("s3_kandidater", []) if last else [])[:self.cfg.get_path(
+            "strategies.s3_fundamental.max_candidates", 40)]
+
+    # ------------------------------------------------------------------ jobb
+    def _job_universe(self) -> dict:
+        return self.ctx.universe.refresh(self.session)
+
+    def _job_daily_prices(self) -> dict:
+        syms = self.ctx.universe.all_symbols()
+        ok = 0
+        if not self.ctx.demo and market.yf is not None:
+            fresh = [t for t in syms if self.store.last_price_date(t)]
+            for i in range(0, len(fresh), 100):           # snabb uppdatering i grupper om 100
+                try:
+                    for t, df in market.fetch_prices_batch(fresh[i:i + 100], "1mo").items():
+                        self.store.upsert_prices(t, df); ok += 1
+                except Exception as e:  # noqa: BLE001
+                    self._err("kurs", f"grupp {i}", e)
+            syms = [t for t in syms if not self.store.last_price_date(t)]   # nya symboler: full historik
+        provider = self.cfg.get_path("market.provider", "auto")
+        stock_start = (pd.Timestamp.today() - pd.DateOffset(
+            years=int(self.cfg.get_path("universe.stock_history_years", 3)))).strftime("%Y-%m-%d")
+        for t in syms:
+            try:
+                last = self.store.last_price_date(t)
+                start = self._start_for(last)
+                if not last and not self.ctx.universe.is_instrument(t):
+                    start = max(start, stock_start)     # aktier: kortare historik, instrument: från 2005
+                df = (demo.demo_prices(t, start) if self.ctx.demo
+                      else market.fetch_prices(self.session, t, start, provider))
+                self.store.upsert_prices(t, df); ok += 1
+            except Exception as e:  # noqa: BLE001
+                self._err("kurs", t, e)
+            self._sleep()
+        return {"symboler_ok": ok, "totalt": len(self.ctx.universe.all_symbols())}
+
+    def _bars(self, interval: str, symbols: list[str]) -> dict:
+        out = {}
+        for t in symbols:
+            try:
+                last = self.store.last_bar_ts(t, interval)
+                since = pd.Timestamp(last) - pd.Timedelta(hours=2) if last else None
+                df = (demo.demo_bars(t, interval, str(since.tz_localize(None)) if since is not None else None)
+                      if self.ctx.demo else market.fetch_intraday(self.session, t, interval, since))
+                out[t] = self.store.upsert_bars(t, interval, df)
+            except Exception as e:  # noqa: BLE001
+                self._err(f"staplar {interval}", t, e)
+            self._sleep()
+        return out
+
+    def _job_intraday(self) -> dict:
+        return self._bars(self.cfg.get_path("strategies.s1_intraday.timeframe", "5m"), self._intraday_symbols())
+
+    def _job_hourly_bars(self) -> dict:
+        s2 = self.cfg.get_path("strategies.s2_swing.instruments", [])
+        pairs = self.cfg.get_path("strategies.smt_pairs", {})
+        return self._bars("60m", list(dict.fromkeys(s2 + [pairs[t] for t in s2 if t in pairs])))
+
+    def _job_macro(self) -> dict:
+        out = {}
+        fred_key = self.cfg.secret("macro.fred.api_key_env")
+        for sid, name in self.cfg.get_path("macro.fred.series", {}).items():
+            out[sid] = self._one_series("FRED", sid, name,
+                                        lambda s, sid=sid: macro.fetch_fred(self.session, sid, s, fred_key))
+        rb_key = self.cfg.secret("macro.riksbank.api_key_env")
+        pause = 0 if self.ctx.demo else self.cfg.get_path("macro.riksbank.min_seconds_between_calls", 13)
+        for i, (sid, name) in enumerate(self.cfg.get_path("macro.riksbank.series", {}).items()):
+            if i and pause and not rb_key:
+                time.sleep(pause)
+            out[sid] = self._one_series("RIKSBANK", sid, name,
+                                        lambda s, sid=sid: macro.fetch_riksbank(self.session, sid, s, api_key=rb_key))
+        for sid, spec in self.cfg.get_path("macro.url_series", {}).items():
+            def fetch(_s, spec=spec):
+                s = macro.fetch_scb(self.session, spec["url"])
+                if spec.get("transform") == "yoy":
+                    s = ((s / s.shift(12) - 1) * 100).dropna()
+                return s
+            out[sid] = self._one_series(spec.get("source", "URL"), sid, spec.get("name", sid), fetch)
+        return out
+
+    def _one_series(self, source: str, sid: str, name: str, fetch) -> dict | None:
+        try:
+            start = self._start_for(self.store.last_series_date(source, sid), overlap_days=60)
+            s = demo.demo_series(sid, start) if self.ctx.demo else fetch(start)
+            n = self.store.upsert_series(source, sid, s, name)
+            return {"kalla": source, "rader": n, "senaste": self.store.last_series_date(source, sid)}
+        except Exception as e:  # noqa: BLE001
+            self._err("makro", f"{source}:{sid}", e)
+            return None
+
+    def _job_events(self) -> dict:
+        out = {}
+        times = self.cfg.get_path("events.times_new_york", {})
+        if self.ctx.demo:
+            for kind, ts in demo.demo_events().items():
+                out[kind] = self.store.upsert_events(kind, ts, "DEMO")
+            return out
+        key = self.cfg.secret("macro.fred.api_key_env")
+        if key:
+            for kind, rid in self.cfg.get_path("events.fred_release_ids", {}).items():
+                try:
+                    days = events.fred_release_dates(self.session, int(rid), key,
+                                                     self.cfg.get_path("universe.history_start", "2005-01-01"))
+                    out[kind] = self.store.upsert_events(kind, events.at_ny_time(days, times.get(kind, "08:30")), "FRED")
+                except Exception as e:  # noqa: BLE001
+                    self._err("kalender", kind, e)
+        if "FOMC" not in out:
+            days = [pd.Timestamp(d).date() for d in self.cfg.get_path("events.fomc_decision_days", [])]
+            out["FOMC"] = self.store.upsert_events("FOMC", events.at_ny_time(days, times.get("FOMC", "14:00")), "config")
+        if "NFP" not in out:
+            days = events.first_fridays(self.cfg.get_path("universe.history_start", "2005-01-01"))
+            out["NFP"] = self.store.upsert_events("NFP", events.at_ny_time(days, times.get("NFP", "08:30")),
+                                                  "uppskattning (första fredagen)")
+        if "CPI" not in out:
+            self.errors.append({"typ": "kalender", "objekt": "CPI",
+                                "fel": "KPI-datum kräver FRED_API_KEY i .env – CPI-nivåer används inte"})
+        return out
+
+    def _job_fundamentals(self) -> dict:
+        refresh_days = self.cfg.get_path("market.fundamentals_refresh_days", 7)
+        per_run = self.cfg.get_path("market.fundamentals_per_run", 60)
+        cutoff = (pd.Timestamp.today() - pd.Timedelta(days=refresh_days)).strftime("%Y-%m-%d")
+        with self.store.conn() as c:
+            last = dict(c.execute("SELECT ticker, MAX(asof) FROM fundamentals GROUP BY ticker").fetchall())
+        due = sorted((t for t in self.ctx.universe.stocks() if last.get(t, "") < cutoff), key=lambda t: last.get(t, ""))
+        asof = pd.Timestamp.today().strftime("%Y-%m-%d")
+        done = 0
+        for t in due[:per_run]:
+            try:
+                m, src = (demo.demo_fundamentals(t), "DEMO") if self.ctx.demo else market.fetch_fundamentals(self.session, t)
+                if m:
+                    self.store.upsert_fundamentals(t, m, asof, src)
+                done += 1
+            except Exception as e:  # noqa: BLE001
+                self._err("nyckeltal", t, e)
+            self._sleep()
+        # historiskt P/E för kandidater i strategi 3 (USA, SEC)
+        for t in self._s3_candidates():
+            if self.ctx.demo or "." in t or self.store.kv_get(f"pehist:{t}") is not None:
+                continue
+            try:
+                self.store.kv_set(f"pehist:{t}", market.pe_history(self.session, t, self.store.get_prices(t)) or {})
+            except Exception as e:  # noqa: BLE001
+                self._err("P/E-historik", t, e)
+            self._sleep()
+        return {"uppdaterade": done, "kvar_i_ko": max(0, len(due) - per_run)}
+
+    def _job_options(self) -> dict:
+        out = {"gamma": {}, "flode": {}}
+        maxexp = self.cfg.get_path("options.max_expirations", 6)
+        for proxy in sorted(set(self.cfg.get_path("options.proxies", {}).values())):
+            try:
+                if self.ctx.demo:
+                    px = self.store.get_prices(proxy)
+                    spot = float(px["close"].iloc[-1]) if not px.empty else 100.0
+                    g = demo.demo_gex(proxy, spot)
+                else:
+                    spot, chains = options.load_chains(proxy, maxexp)
+                    g = options.gamma_levels(spot, chains)
+                self.store.kv_set(f"gex:{proxy}", g)
+                day = pd.Timestamp.today().strftime("%Y-%m-%d")
+                self.store.upsert_daily_metric([(proxy, f"gex_{k}", day, float(g[k])) for k in
+                                                ("total_gex_mdr", "call_wall", "put_wall", "gamma_flip", "spot")
+                                                if g.get(k) is not None])
+                out["gamma"][proxy] = g.get("regim")
+            except Exception as e:  # noqa: BLE001
+                self._err("optioner", proxy, e)
+            self._sleep()
+        p3 = self.cfg.get_path("strategies.s3_fundamental", {})
+        for t in self._s3_candidates():
+            if t.endswith(".ST"):
+                continue                       # inga svenska optionsdata från Yahoo
+            try:
+                if self.ctx.demo:
+                    f = demo.demo_flow(t)
+                else:
+                    spot, chains = options.load_chains(t, 4)
+                    f = options.unusual_activity(spot, chains, p3.get("unusual_vol_oi_ratio", 2.0),
+                                                 p3.get("min_option_volume", 500), p3.get("block_premium_usd", 250000))
+                    inst = flows.institutional_change(t)
+                    if inst:
+                        self.store.kv_set(f"inst:{t}", inst)
+                self.store.kv_set(f"flow:{t}", f)
+                day = pd.Timestamp.today().strftime("%Y-%m-%d")
+                self.store.upsert_daily_metric([(t, "opt_nettoriktning", day, float(f.get("nettoriktning") or 0)),
+                                                (t, "opt_ovanliga", day, float(f.get("antal_ovanliga") or 0))])
+                out["flode"][t] = f.get("riktning")
+            except Exception as e:  # noqa: BLE001
+                self._err("optionsflöde", t, e)
+            self._sleep()
+        return out
+
+    def _job_darkpool(self) -> dict:
+        us = {t for t in self.ctx.universe.stocks() if "." not in t} | {"SPY", "QQQ"}
+        stored = 0
+        recent = list(pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=8))
+        # bakåtfyllning: 15 äldre filer per körning tills ett år finns (FINRA har data sedan 2018)
+        cursor = pd.Timestamp(self.store.kv_get("finra:backfill", recent[0].strftime("%Y-%m-%d")))
+        limit = pd.Timestamp.today().normalize() - pd.Timedelta(days=self.cfg.get_path("history.darkpool_days", 365))
+        older = [d for d in pd.bdate_range(end=cursor - pd.Timedelta(days=1), periods=15) if d >= limit]
+        if older:
+            self.store.kv_set("finra:backfill", older[0].strftime("%Y-%m-%d"))
+        for d in recent + older[::-1]:
+            key = f"finra:{d:%Y%m%d}"
+            if self.store.kv_get(key):
+                continue
+            try:
+                if self.ctx.demo:
+                    import numpy as np
+                    rng = np.random.default_rng(int(d.strftime("%Y%m%d")))
+                    df = pd.DataFrame({"symbol": sorted(us), "short_ratio": rng.uniform(0.35, 0.6, len(us))})
+                else:
+                    df = flows.finra_short_volume(self.session, d)
+                if df.empty:
+                    continue
+                df = df[df["symbol"].isin(us)]
+                stored += self.store.upsert_daily_metric(
+                    [(s, "dp_short_ratio", d.strftime("%Y-%m-%d"), float(v)) for s, v in zip(df["symbol"], df["short_ratio"])])
+                self.store.kv_set(key, True)
+            except Exception as e:  # noqa: BLE001
+                self._err("mörkpool", d.strftime("%Y-%m-%d"), e)
+        return {"rader": stored}
+
+    def _job_insider(self) -> dict:
+        new: list[dict] = []
+        universe = set(self.ctx.universe.stocks()) | set(self.ctx.universe.instruments)
+        if self.ctx.demo:
+            rows = [{"id": f"demo-{t}-{pd.Timestamp.today():%Y%m%d}", "ticker": t,
+                     "land": "Sverige" if t.endswith(".ST") else "USA", "datum": pd.Timestamp.today().strftime("%Y-%m-%d"),
+                     "person": "Demo Person", "roll": "VD", "typ": "KÖP", "antal": 50000.0, "pris": 100.0,
+                     "varde": 5_000_000.0, "valuta": "SEK" if t.endswith(".ST") else "USD", "kalla": "DEMO"}
+                    for t in sorted(self.ctx.universe.stocks())[:2]]
+            new += self.store.insert_insider(rows)
+        else:
+            # USA: SEC:s löpande Form 4-flöde, bara bolag i universumet
+            try:
+                cik_to_t = {c: t for t, c in market.sec_cik_map(self.session).items() if t in universe}
+                seen = set(self.store.kv_get("sec:seen", []))
+                for f in insider.sec_recent_form4(self.session, self.cfg.get_path("insider.sec_feed_pages", 4)):
+                    if f["cik"] not in cik_to_t or f["acc"] in seen:
+                        continue
+                    try:
+                        rows = insider.sec_parse_form4(self.session, f["cik"], f["acc"])
+                        for r in rows:
+                            r["ticker"] = cik_to_t[f["cik"]]
+                        new += self.store.insert_insider(rows)
+                        seen.add(f["acc"])
+                    except Exception as e:  # noqa: BLE001
+                        self._err("insyn USA", f["acc"], e)
+                    time.sleep(0.15)                  # SEC: max 10 anrop/sekund
+                # bakåtfyllning: några bolag per körning tills alla har ett års historik
+                since = (pd.Timestamp.today() - pd.Timedelta(days=self.cfg.get_path("history.insider_days", 365))).strftime("%Y-%m-%d")
+                done = set(self.store.kv_get("sec:backfilled", []))
+                todo = [t for t in sorted(universe) if "." not in t and not t.startswith("^") and "=" not in t
+                        and t not in done and t in market.sec_cik_map(self.session)]
+                for t in todo[: self.cfg.get_path("history.insider_backfill_per_run", 15)]:
+                    try:
+                        cik = market.sec_cik_map(self.session)[t]
+                        for f in insider.sec_company_form4(self.session, cik, since)[:40]:
+                            if f["acc"] in seen:
+                                continue
+                            rows = insider.sec_parse_form4(self.session, cik, f["acc"])
+                            for r in rows:
+                                r["ticker"] = t
+                            self.store.insert_insider(rows)       # historik – ingen notis
+                            seen.add(f["acc"])
+                            time.sleep(0.15)
+                        done.add(t)
+                    except Exception as e:  # noqa: BLE001
+                        self._err("insyn USA historik", t, e)
+                self.store.kv_set("sec:backfilled", sorted(done))
+                self.store.kv_set("sec:seen", list(seen)[-20000:])
+            except Exception as e:  # noqa: BLE001
+                self._err("insyn USA", "SEC-flöde", e)
+            # Sverige: Finansinspektionen
+            se = {t: self.ctx.universe.name(t) for t in universe if t.endswith(".ST")}
+            overrides = self.cfg.get_path("insider.fi_name_overrides", {})
+            recent = list(pd.bdate_range(end=pd.Timestamp.today().normalize(),
+                                         periods=self.cfg.get_path("insider.fi_days_per_run", 3)))
+            cursor = pd.Timestamp(self.store.kv_get("fi:backfill", recent[0].strftime("%Y-%m-%d")))
+            limit = pd.Timestamp.today().normalize() - pd.Timedelta(days=self.cfg.get_path("history.insider_days", 365))
+            older = [d for d in pd.bdate_range(end=cursor - pd.Timedelta(days=1), periods=5) if d >= limit]
+            for d in recent + older[::-1]:
+                try:
+                    df = insider.fi_transactions(self.session, d)
+                    if not df.empty:
+                        rows = self.store.insert_insider(insider.fi_to_rows(df, se, overrides))
+                        if d in recent:
+                            new += rows                  # bara färska affärer ger notis
+                except Exception as e:  # noqa: BLE001
+                    self._err("insyn Sverige", d.strftime("%Y-%m-%d"), e)
+            if older:
+                self.store.kv_set("fi:backfill", older[0].strftime("%Y-%m-%d"))
+        if new:
+            self.send("00", INSIDER_NEW, {"affarer": new})
+        return {"nya_affarer": len(new)}
+
+    def _news_targets(self) -> list[str]:
+        targets = [t for t in self.ctx.universe.instruments if not t.startswith("^")]
+        last = self.bus.latest(SIGNALS)
+        if last:
+            targets += [s["ticker"] for s in last.payload.get("signals", []) if s.get("action") in ("KÖP", "SÄLJ")]
+        targets += self._s3_candidates()
+        return list(dict.fromkeys(targets))[: self.cfg.get_path("news.max_tickers_per_run", 40)]
+
+    def _job_news(self) -> dict:
+        out = {}
+        limit = self.cfg.get_path("news.max_per_ticker", 15)
+        for t in self._news_targets():
+            try:
+                items = (demo.demo_news(t) if self.ctx.demo
+                         else news.fetch_ticker_news(self.session, t, self.ctx.universe.name(t), limit))
+                out[t] = self.store.insert_news(items)
+            except Exception as e:  # noqa: BLE001
+                self._err("nyheter", t, e)
+            self._sleep()
+        if not self.ctx.demo:
+            for url in self.cfg.get_path("news.macro_feeds", []):
+                try:
+                    out[url] = self.store.insert_news(news.fetch_feed(self.session, url, "Makro"))
+                except Exception as e:  # noqa: BLE001
+                    self._err("nyheter", url, e)
+        return out
+
+    def _job_geopolitics(self) -> dict:
+        if self.ctx.demo:
+            items = [{"id": f"geo-demo-{pd.Timestamp.today():%Y%m%d}", "ticker": "GEO",
+                      "published": pd.Timestamp.now(tz="UTC").isoformat(),
+                      "title": "Demo: new sanctions and tariffs announced", "link": "", "source": "DEMO",
+                      "sentiment": 1.0}]
+        else:
+            items = news.fetch_geopolitics(self.session)
+        return {"nya": self.store.insert_news(items)}

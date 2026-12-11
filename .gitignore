@@ -1,0 +1,10 @@
+# lokala data och hemligheter – committas aldrig till main
+.env
+data/
+logs/
+reports/
+site/
+state/
+__pycache__/
+.pytest_cache/
+*.pyc

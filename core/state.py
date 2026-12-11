@@ -1,0 +1,125 @@
+"""Tillstånd mellan körningar i Claude Code i molnet.
+
+Varje schemalagd körning startar i en ny, tom maskin. Därför sparas databasen (all historik,
+facit, notis-dubblettkontroll m.m.) på grenen `data-state` i GitHub-repot och hämtas igen vid
+nästa körning. Grenen innehåller alltid exakt EN commit (den skrivs över), så repot växer inte.
+
+    state/agents.db.gz.000, .001 …   databasen, gzip, uppdelad i bitar < 90 MB (GitHubs gräns är 100 MB)
+    index.html                       terminalen som fristående fil (kan visas med GitHub Pages)
+    reports/                         dags- och veckorapporter
+"""
+from __future__ import annotations
+
+import gzip
+import logging
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+log = logging.getLogger("tillstånd")
+BRANCH = "data-state"
+CHUNK = 90 * 1024 * 1024
+
+
+def _git(*args, cwd: Path, check: bool = True, binary: bool = False) -> subprocess.CompletedProcess:
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=not binary)
+    if check and r.returncode != 0:
+        err = r.stderr if not binary else r.stderr.decode("utf-8", "replace")
+        raise RuntimeError(f"git {' '.join(args[:3])} misslyckades: {err.strip()[-400:]}")
+    return r
+
+
+def repo_root(start: Path) -> Path:
+    return Path(_git("rev-parse", "--show-toplevel", cwd=start).stdout.strip())
+
+
+def restore_state(root: Path, db_path: Path) -> dict:
+    """Hämtar databasen från origin/data-state. Saknas den börjar systemet från början."""
+    r = _git("fetch", "--depth=1", "origin", f"+refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}",
+             cwd=root, check=False)
+    if r.returncode != 0:
+        return {"status": "ingen sparad databas – första körningen laddar ner all historik"}
+    names = _git("ls-tree", "-r", "--name-only", f"origin/{BRANCH}", cwd=root).stdout.split()
+    parts = sorted(n for n in names if n.startswith("state/agents.db.gz"))
+    if not parts:
+        return {"status": "grenen finns men saknar databas – börjar om"}
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    gz = db_path.parent / "agents.db.gz.tmp"
+    with open(gz, "wb") as out:
+        for p in parts:
+            out.write(_git("show", f"origin/{BRANCH}:{p}", cwd=root, binary=True).stdout)
+    for suffix in ("", "-wal", "-shm"):
+        Path(str(db_path) + suffix).unlink(missing_ok=True)
+    with gzip.open(gz, "rb") as fi, open(db_path, "wb") as fo:
+        shutil.copyfileobj(fi, fo)
+    gz.unlink()
+    size = db_path.stat().st_size / 1e6
+    log.info("Databas återställd från %s (%.1f MB, %d delar)", BRANCH, size, len(parts))
+    return {"status": "återställd", "storlek_mb": round(size, 1), "delar": len(parts)}
+
+
+def _compress(db_path: Path, dest_dir: Path) -> list[Path]:
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    compact = dest_dir / "agents.compact.db"
+    con = sqlite3.connect(db_path)
+    con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    con.execute("VACUUM INTO ?", (str(compact),))      # kompakt kopia utan tomma sidor
+    con.close()
+    gz = dest_dir / "agents.db.gz"
+    with open(compact, "rb") as fi, gzip.open(gz, "wb", compresslevel=6) as fo:
+        shutil.copyfileobj(fi, fo)
+    compact.unlink()
+    parts, i = [], 0
+    with open(gz, "rb") as f:
+        while chunk := f.read(CHUNK):
+            p = dest_dir / f"agents.db.gz.{i:03d}"
+            p.write_bytes(chunk)
+            parts.append(p)
+            i += 1
+    gz.unlink()
+    return parts
+
+
+def save_state(root: Path, db_path: Path, site_index: Path | None = None,
+               reports_dir: Path | None = None, push: bool = True) -> dict:
+    """Skriver databas + terminal + rapporter som en enda commit på data-state och force-pushar."""
+    tmp = Path(tempfile.mkdtemp(prefix="state-"))
+    wt = tmp / "wt"
+    try:
+        _git("worktree", "add", "--detach", str(wt), cwd=root)
+        _git("checkout", "--orphan", f"{BRANCH}-tmp", cwd=wt)
+        _git("rm", "-rf", "--quiet", ".", cwd=wt, check=False)
+        for p in wt.iterdir():
+            if p.name != ".git":
+                shutil.rmtree(p) if p.is_dir() else p.unlink()
+        parts = _compress(db_path, wt / "state")
+        if site_index and site_index.exists():
+            shutil.copy(site_index, wt / "index.html")
+        if reports_dir and reports_dir.exists():
+            (wt / "reports").mkdir()
+            for f in sorted(reports_dir.glob("*.html"))[-60:]:       # senaste rapporterna
+                shutil.copy(f, wt / "reports" / f.name)
+        (wt / ".nojekyll").write_text("")
+        (wt / "README.md").write_text(
+            "# data-state\nSparat tillstånd för Investeringsagenter. Skrivs över vid varje körning – redigera inte.\n"
+            "Öppna `index.html` för terminalen och `reports/` för rapporterna.\n", encoding="utf-8")
+        _git("add", "-A", cwd=wt)
+        name = _git("config", "user.name", cwd=root, check=False).stdout.strip() or "Investeringsagenter"
+        mail = _git("config", "user.email", cwd=root, check=False).stdout.strip() or "agenter@users.noreply.github.com"
+        ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        _git("-c", f"user.name={name}", "-c", f"user.email={mail}", "commit", "--quiet", "-m",
+             f"Tillstånd {ts}", cwd=wt)
+        size = sum(p.stat().st_size for p in parts) / 1e6
+        res = {"status": "sparad lokalt", "komprimerad_mb": round(size, 1), "delar": len(parts)}
+        if push:
+            _git("push", "--force", "origin", f"HEAD:refs/heads/{BRANCH}", cwd=wt)
+            res["status"] = f"sparad och pushad till {BRANCH}"
+        log.info("Tillstånd: %s", res)
+        return res
+    finally:
+        _git("worktree", "remove", "--force", str(wt), cwd=root, check=False)
+        _git("branch", "-D", f"{BRANCH}-tmp", cwd=root, check=False)
+        shutil.rmtree(tmp, ignore_errors=True)
