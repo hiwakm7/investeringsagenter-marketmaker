@@ -118,13 +118,44 @@ def demo_fundamentals(ticker: str) -> dict:
             "omsattningstillvaxt": float(rng.normal(0.05, 0.08))}
 
 
+DEMO_TITLES = {
+    "AAPL": ["Apple beats quarterly revenue estimates on iPhone demand", "Apple unveils new AI features for iPhone",
+             "Analyst raises Apple price target to $260"],
+    "MSFT": ["Microsoft raises cloud revenue guidance", "Microsoft signs multiyear AI contract with US agency",
+             "Microsoft invests $10 billion in new data centers"],
+    "GOOGL": ["Alphabet faces DOJ antitrust ruling on search business", "Google launches new Gemini model",
+              "Alphabet upgraded to buy at major bank"],
+    "AMZN": ["Amazon misses profit forecast as costs rise", "Amazon announces layoffs in devices unit",
+             "Amazon expands partnership with chipmaker"],
+    "NVDA": ["US tightens export controls on Nvidia AI chips to China", "Nvidia beats earnings estimates, lifts outlook",
+             "Nvidia supplier warns of chip supply shortage"],
+    "META": ["EU fines Meta over data rules", "Meta unveils new smart glasses", "Meta CFO says capex will rise next year"],
+    "TSLA": ["Tesla recalls 200,000 vehicles over software issue", "Tesla price target cut by analyst",
+             "Tesla CEO says new model launch on track"],
+    "NQ=F": ["Nasdaq futures fall as Treasury yields jump ahead of CPI report", "Tech stocks rise as Fed signals rate cut"],
+    "ES=F": ["S&P 500 futures slip after hotter-than-expected inflation data", "Stock futures rise ahead of jobs report"],
+}
+
+
 def demo_news(ticker: str) -> list[dict]:
-    titles = [f"{ticker} rapporterar stark tillväxt och höjer prognosen",
-              f"Analytiker sänker riktkurs för {ticker}",
-              f"{ticker} i fokus inför kvartalsrapporten"]
+    """Syntetiska rubriker (källa DEMO) som täcker HIGH- och MID-kategorierna."""
     from .news import sentiment
     now = pd.Timestamp.now(tz="UTC")
-    return [{"id": hashlib.sha1((ticker + t).encode()).hexdigest(), "ticker": ticker,
-             "published": (now - pd.Timedelta(hours=i * 5)).isoformat(), "title": t,
+    day = now.strftime("%Y-%m-%d")
+    titles = DEMO_TITLES.get(ticker, [f"{ticker} reports quarterly results", f"Analyst upgrades {ticker}"])
+    return [{"id": hashlib.sha1((ticker + t + day).encode()).hexdigest(), "ticker": ticker,
+             "published": (now - pd.Timedelta(hours=1 + i * 5)).isoformat(), "title": t,
              "link": "", "source": "DEMO", "sentiment": sentiment(t)}
             for i, t in enumerate(titles)]
+
+
+def demo_market_news() -> list[dict]:
+    """Syntetiska marknadsrubriker (Fed + geopolitik) som sparas under ticker MARKNAD."""
+    now = pd.Timestamp.now(tz="UTC")
+    day = now.strftime("%Y-%m-%d")
+    items = [("Federal Reserve issues FOMC statement, holds rates steady", 0.0),
+             ("Missile attack escalates conflict, oil jumps", 1.0),
+             ("New tariffs and sanctions announced on chip imports", 1.0)]
+    return [{"id": hashlib.sha1(("MARKNAD" + t + day).encode()).hexdigest(), "ticker": "MARKNAD",
+             "published": (now - pd.Timedelta(hours=2 + 3 * i)).isoformat(), "title": t, "link": "",
+             "source": "DEMO", "sentiment": sev} for i, (t, sev) in enumerate(items)]

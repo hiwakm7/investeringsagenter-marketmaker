@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS fundamentals (
     PRIMARY KEY (ticker, metric, asof));
 CREATE TABLE IF NOT EXISTS news (
     id TEXT PRIMARY KEY, ticker TEXT, published TEXT, title TEXT,
-    link TEXT, source TEXT, sentiment REAL, fetched TEXT);
+    link TEXT, source TEXT, sentiment REAL, fetched TEXT, impact TEXT, kategori TEXT);
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, sender TEXT, recipient TEXT,
     topic TEXT, severity TEXT, payload TEXT, consumed INTEGER DEFAULT 0);
@@ -66,6 +66,16 @@ class Storage:
         self._lock = threading.RLock()
         with self.conn() as c:
             c.executescript(SCHEMA)
+            self._migrate(c)
+
+    @staticmethod
+    def _migrate(c) -> None:
+        """Lägger till kolumner som saknas i en äldre databas (t.ex. den på grenen data-state)."""
+        cols = {r[1] for r in c.execute("PRAGMA table_info(news)")}
+        for col in ("impact", "kategori"):
+            if col not in cols:
+                c.execute(f"ALTER TABLE news ADD COLUMN {col} TEXT")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_news_ticker ON news(ticker, published)")
 
     @contextmanager
     def conn(self):
@@ -152,21 +162,54 @@ class Storage:
     # ---------- nyheter ----------
     def insert_news(self, items: list[dict]) -> int:
         rows = [(i["id"], i.get("ticker"), i.get("published"), i.get("title"), i.get("link"),
-                 i.get("source"), i.get("sentiment"), utcnow()) for i in items]
+                 i.get("source"), i.get("sentiment"), utcnow(), i.get("impact"), i.get("kategori")) for i in items]
         with self.conn() as c:
             before = c.total_changes
-            c.executemany("INSERT OR IGNORE INTO news VALUES (?,?,?,?,?,?,?,?)", rows)
+            c.executemany("INSERT OR IGNORE INTO news (id, ticker, published, title, link, source, sentiment, "
+                          "fetched, impact, kategori) VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
             return c.total_changes - before
 
-    def get_news(self, ticker: str | None = None, limit: int = 20) -> pd.DataFrame:
-        q = "SELECT * FROM news"
-        params: tuple = ()
+    def get_news(self, ticker: str | None = None, limit: int = 20, impact: str | list[str] | None = None,
+                 since: str | None = None) -> pd.DataFrame:
+        q, p = "SELECT * FROM news WHERE 1=1", []
         if ticker:
-            q += " WHERE ticker=?"
-            params = (ticker,)
+            q += " AND ticker=?"; p.append(ticker)
+        if impact:
+            imp = [impact] if isinstance(impact, str) else list(impact)
+            q += f" AND impact IN ({','.join('?' * len(imp))})"; p += imp
+        if since:
+            q += " AND published>=?"; p.append(since)
         q += " ORDER BY published DESC LIMIT ?"
         with self.conn() as c:
-            return pd.read_sql_query(q, c, params=(*params, limit))
+            return pd.read_sql_query(q, c, params=(*p, limit))
+
+    def news_titles_since(self, ticker: str, since: str) -> list[str]:
+        """Rubriker för en ticker hämtade eller publicerade efter 'since' (för dubblettkontroll)."""
+        with self.conn() as c:
+            return [r[0] for r in c.execute(
+                "SELECT title FROM news WHERE ticker=? AND (published>=? OR fetched>=?)", (ticker, since, since))]
+
+    def news_count_on(self, ticker: str, day: str) -> int:
+        with self.conn() as c:
+            return c.execute("SELECT COUNT(*) FROM news WHERE ticker=? AND substr(fetched,1,10)=?",
+                             (ticker, day)).fetchone()[0]
+
+    def all_news(self) -> pd.DataFrame:
+        with self.conn() as c:
+            return pd.read_sql_query("SELECT id, ticker, title, source, impact FROM news", c)
+
+    def update_news(self, rows: list[tuple]) -> None:
+        """rows = [(ticker, impact, kategori, id), …]"""
+        with self.conn() as c:
+            c.executemany("UPDATE news SET ticker=?, impact=?, kategori=? WHERE id=?", rows)
+
+    def delete_news(self, ids: list[str]) -> int:
+        with self.conn() as c:
+            n = 0
+            for i in range(0, len(ids), 500):
+                chunk = ids[i:i + 500]
+                n += c.execute(f"DELETE FROM news WHERE id IN ({','.join('?' * len(chunk))})", chunk).rowcount
+            return n
 
     # ---------- intradagsstaplar (5m, 1h …), tidsstämplar i UTC ----------
     def upsert_bars(self, ticker: str, interval: str, df: pd.DataFrame) -> int:

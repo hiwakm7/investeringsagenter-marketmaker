@@ -20,7 +20,7 @@ import pandas as pd
 from core.base_agent import BaseAgent
 from core.bus import DATA_UPDATE, SIGNALS
 from core.http import make_session
-from data_sources import demo, events, flows, insider, macro, market, news, options
+from data_sources import demo, events, flows, insider, macro, market, news, news_impact, options
 
 INSIDER_NEW = "insider.new"
 
@@ -378,39 +378,74 @@ class Agent02Datainsamlare(BaseAgent):
             self.send("00", INSIDER_NEW, {"affarer": new})
         return {"nya_affarer": len(new)}
 
+    # ------------------------------------------------------------------ nyheter (bara Mag7 + NQ/ES + MARKNAD)
     def _news_targets(self) -> list[str]:
-        targets = [t for t in self.ctx.universe.instruments if not t.startswith("^")]
-        last = self.bus.latest(SIGNALS)
-        if last:
-            targets += [s["ticker"] for s in last.payload.get("signals", []) if s.get("action") in ("KÖP", "SÄLJ")]
-        targets += self._s3_candidates()
-        return list(dict.fromkeys(targets))[: self.cfg.get_path("news.max_tickers_per_run", 40)]
+        n = self.cfg.get_path("news", {})
+        return list(dict.fromkeys(n.get("focus_tickers", []) + n.get("market_tickers", [])))
+
+    def _keep_news(self, items: list[dict], ticker: str) -> list[dict]:
+        """Klassar rubrikerna, släpper LOW, dubbletter (48 h) och allt över dagstaket. HIGH prioriteras."""
+        n = self.cfg.get_path("news", {})
+        min_impact = n.get("min_impact", "mid")
+        since = (pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=n.get("dedupe_hours", 48))).isoformat()
+        seen = self.store.news_titles_since(ticker, since)
+        room = max(0, int(n.get("max_per_ticker_per_day", 8)) - self.store.news_count_on(
+            ticker, pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%d")))
+        keep = []
+        for it in items:
+            c = news_impact.classify(it["title"], it.get("source"), ticker)
+            if not news_impact.meets(c["impact"], min_impact) or news_impact.is_duplicate(it["title"], seen):
+                continue
+            seen.append(it["title"])
+            keep.append({**it, "ticker": ticker, "impact": c["impact"], "kategori": c["kategori"],
+                         "source": news_impact.publisher(it["title"], it.get("source")) or it.get("source")})
+        keep.sort(key=lambda x: news_impact.IMPACT_RANK[x["impact"]], reverse=True)
+        return keep[:room]
+
+    def _cleanup_news_once(self) -> int:
+        """Första körningen efter uppgraderingen: klassa om sparade nyheter och ta bort det som inte uppfyller kraven."""
+        if self.store.kv_get("news:rensad_v1"):
+            return 0
+        allowed = set(self._news_targets()) | {"MARKNAD"}
+        min_impact = self.cfg.get_path("news.min_impact", "mid")
+        df = self.store.all_news()
+        upd, drop = [], []
+        for r in df.itertuples(index=False):
+            ticker = "MARKNAD" if r.ticker in ("GEO", None) else r.ticker
+            c = news_impact.classify(r.title or "", r.source, ticker)
+            if ticker in allowed and news_impact.meets(c["impact"], min_impact):
+                upd.append((ticker, c["impact"], c["kategori"], r.id))
+            else:
+                drop.append(r.id)
+        self.store.update_news(upd)
+        removed = self.store.delete_news(drop)
+        self.store.kv_set("news:rensad_v1", {"behollna": len(upd), "borttagna": removed})
+        return removed
 
     def _job_news(self) -> dict:
-        out = {}
+        out = {"rensade": self._cleanup_news_once()}
         limit = self.cfg.get_path("news.max_per_ticker", 15)
+        queries = self.cfg.get_path("news.queries", {})
         for t in self._news_targets():
             try:
                 items = (demo.demo_news(t) if self.ctx.demo
-                         else news.fetch_ticker_news(self.session, t, self.ctx.universe.name(t), limit))
-                out[t] = self.store.insert_news(items)
+                         else news.fetch_ticker_news(self.session, t, queries.get(t) or self.ctx.universe.name(t), limit))
+                out[t] = self.store.insert_news(self._keep_news(items, t))
             except Exception as e:  # noqa: BLE001
                 self._err("nyheter", t, e)
             self._sleep()
-        if not self.ctx.demo:
-            for url in self.cfg.get_path("news.macro_feeds", []):
-                try:
-                    out[url] = self.store.insert_news(news.fetch_feed(self.session, url, "Makro"))
-                except Exception as e:  # noqa: BLE001
-                    self._err("nyheter", url, e)
+        feeds = [] if self.ctx.demo else self.cfg.get_path("news.macro_feeds", [])
+        for url in feeds:
+            try:
+                items = news.fetch_feed(self.session, url, "federalreserve.gov")
+                out["MARKNAD:fed"] = self.store.insert_news(self._keep_news(items, "MARKNAD"))
+            except Exception as e:  # noqa: BLE001
+                self._err("nyheter", url, e)
         return out
 
     def _job_geopolitics(self) -> dict:
         if self.ctx.demo:
-            items = [{"id": f"geo-demo-{pd.Timestamp.today():%Y%m%d}", "ticker": "GEO",
-                      "published": pd.Timestamp.now(tz="UTC").isoformat(),
-                      "title": "Demo: new sanctions and tariffs announced", "link": "", "source": "DEMO",
-                      "sentiment": 1.0}]
+            items = demo.demo_market_news()
         else:
             items = news.fetch_geopolitics(self.session)
-        return {"nya": self.store.insert_news(items)}
+        return {"nya": self.store.insert_news(self._keep_news(items, "MARKNAD"))}

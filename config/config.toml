@@ -150,8 +150,15 @@ news          = 60
 geopolitics   = 60
 
 [news]
-max_per_ticker = 15
-max_tickers_per_run = 40
+# Nyheter hämtas BARA för dessa (Mag7 + NQ/ES). Fed-flödet och geopolitik sparas under "MARKNAD".
+focus_tickers  = ["AAPL", "MSFT", "GOOGL", "AMZN", "NVDA", "META", "TSLA"]
+market_tickers = ["NQ=F", "ES=F"]
+min_impact     = "mid"         # bara "mid" och "high" sparas (se data_sources/news_impact.py)
+max_per_ticker_per_day = 8
+dedupe_hours   = 48            # rubrik som liknar en sparad (difflib > 0,8) för samma ticker hoppas över
+max_per_ticker = 15            # antal rubriker som läses per källa och ticker
+# Sökord för Google News (annars används bolagsnamnet)
+queries = { "NQ=F" = "Nasdaq 100 futures", "ES=F" = "S&P 500 futures", "GOOGL" = "Alphabet Google" }
 macro_feeds = [
   "https://www.federalreserve.gov/feeds/press_monetary.xml",
 ]

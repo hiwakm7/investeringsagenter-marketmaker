@@ -64,7 +64,9 @@ class Agent05Strategi(BaseAgent):
                         res = self._run_trade(Strategi2Swing(p, pairs, tf, self.cfg.get_path("options.proxies", {})),
                                               p, swing=True)
                     elif name == "s3_fundamental":
-                        res = self._run_s3(Strategi3Fundamental(p))
+                        # Nyhetsbevakning finns bara för Mag7 ([news] focus_tickers)
+                        res = self._run_s3(Strategi3Fundamental(
+                            {**p, "news_tickers": self.cfg.get_path("news.focus_tickers", [])}))
                     else:
                         res = self._run_position(name)
                     res = _clean(res)
@@ -143,7 +145,8 @@ class Agent05Strategi(BaseAgent):
                             "backtest": {"ej_backtestbar": True}, "backtest_is": {}, "backtest_oos": {},
                             "dagar_i_lage": 0 if s["status"] == "NY SIGNAL" else 99,
                             "skal": s["steg1_vardering"]["skal"] + s["steg2_smart_money"]["noteringar"]
-                            + [f"katalysatorer: {', '.join(s['steg3_nyheter']['katalysatorer']) or 'inga'}"]})
+                            + ([s["steg3_nyheter"]["notering"]] if s["steg3_nyheter"].get("notering") else
+                               [f"katalysatorer: {', '.join(s['steg3_nyheter']['katalysatorer']) or 'inga'}"])})
         return {"signals": signals, "kandidater": res["kandidater"],
                 "oversikt": {"screenade": res["screenade"], "undervarderade": len(res["kandidater"]),
                              "signaler": sum(s["status"] == "NY SIGNAL" for s in signals)}}

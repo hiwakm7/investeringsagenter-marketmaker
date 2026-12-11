@@ -4,7 +4,8 @@ Steg 1  Värdering: P/E, P/B, EV/EBITDA, P/S, FCF-avkastning, vinsttillväxt, sk
         med branschkollegor (samma GICS-sektor i universumet) och bolagets egen historik.
 Steg 2  Smart money: ovanlig optionsaktivitet (riktning, volym/OI, IV-skevhet), mörkpool-proxy
         (FINRA), insynsköp och förändring hos institutionella ägare (13F).
-Steg 3  Nyheter: värdefälla (strukturellt förfall) eller katalysator?
+Steg 3  Nyheter: värdefälla (strukturellt förfall) eller katalysator? Bolag utan nyhetsbevakning
+        (alla utom Mag7) bedöms bara på de fundamentala värdefälle-kontrollerna.
 Steg 4  Alla tre uppfyllda → position i optionsflödets riktning.
 
 Flödesdata finns bara som ögonblicksbilder → strategin kan inte backtestas bakåt.
@@ -118,6 +119,17 @@ class Strategi3Fundamental:
 
     # ------------------------------------------------------------ steg 3
     def news_check(self, store: Storage, t: str, f: dict) -> dict:
+        covered = self.p.get("news_tickers")          # None = alla bolag har nyhetsbevakning
+        if covered is not None and t not in covered:
+            # Ingen nyhetsbevakning (bara Mag7 bevakas): bedöm enbart de fundamentala värdefälle-kontrollerna,
+            # katalysatorkravet gäller inte.
+            traps = []
+            if f.get("omsattningstillvaxt") is not None and f["omsattningstillvaxt"] < -0.05:
+                traps.append("fallande omsättning")
+            if f.get("vinstmarginal") is not None and f["vinstmarginal"] < 0:
+                traps.append("negativ vinstmarginal")
+            return {"uppfyllt": not traps, "vardefalla": traps, "katalysatorer": [], "sentiment": None,
+                    "antal_nyheter": 0, "nyhetsbevakning": False, "notering": "ingen nyhetsbevakning"}
         n = store.get_news(t, limit=40)
         titles = " | ".join(n["title"].tolist()) if not n.empty else ""
         traps = _has(titles, TRAP_WORDS)
@@ -129,7 +141,7 @@ class Strategi3Fundamental:
         sent = float(n["sentiment"].mean()) if not n.empty else 0.0
         ok = not traps and sent >= -0.1 and (bool(cats) or not self.p.get("require_catalyst", True))
         return {"uppfyllt": ok, "vardefalla": traps, "katalysatorer": cats,
-                "sentiment": round(sent, 2), "antal_nyheter": int(len(n))}
+                "sentiment": round(sent, 2), "antal_nyheter": int(len(n)), "nyhetsbevakning": True}
 
     # ------------------------------------------------------------ allt
     def scan(self, store: Storage, universe) -> dict:

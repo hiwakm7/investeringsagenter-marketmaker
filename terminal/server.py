@@ -195,8 +195,10 @@ class Api:
 
     def news(self, q) -> dict:
         t = q.get("ticker", [None])[0] or None
-        df = self.store.get_news(t, limit=int(q.get("n", [150])[0]))
-        return {"nyheter": records(df[["ticker", "published", "title", "link", "source", "sentiment"]] if not df.empty else df)}
+        imp = q.get("impact", [None])[0] or None
+        df = self.store.get_news(t, limit=int(q.get("n", [150])[0]), impact=imp)
+        return {"nyheter": records(df[["ticker", "published", "title", "link", "source", "sentiment", "impact", "kategori"]]
+                                   if not df.empty else df)}
 
     def insider(self, q) -> dict:
         land = q.get("land", [None])[0]

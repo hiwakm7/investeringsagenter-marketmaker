@@ -95,7 +95,7 @@ def test_terminal_api_valid_json(ctx):
     api = Api(ctx)
     queries = {"bars": [{"ticker": ["NQ=F"], "interval": ["5m"]}, {"ticker": ["SPY"], "interval": ["1d"]},
                         {"ticker": ["GC=F"], "interval": ["4h"]}, {"ticker": ["AAPL"], "interval": ["1wk"]}],
-               "macro": [{"serie": ["DGS10"]}], "news": [{"ticker": ["GEO"]}], "insider": [{"land": ["Sverige"]}]}
+               "macro": [{"serie": ["DGS10"]}], "news": [{"ticker": ["MARKNAD"]}], "insider": [{"land": ["Sverige"]}]}
     for path, method in ROUTES.items():
         for q in queries.get(method, [{}]):
             data = getattr(api, method)(q)

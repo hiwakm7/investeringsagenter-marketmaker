@@ -52,11 +52,11 @@ class Strategi2Swing:
         """Sparad historik (byggs upp framåt): total GEX per dag för proxyn och antal allvarliga geo-rubriker per dag."""
         proxy = self.proxies.get(symbol)
         gex = store.get_daily_metric(proxy, "gex_total_gex_mdr") if proxy else pd.Series(dtype=float)
-        geo = store.get_news("GEO", limit=100000)
+        geo = store.get_news("MARKNAD", limit=100000, impact="high")   # geopolitik/marknad med HIGH påverkan
         if geo.empty:
             return gex, pd.Series(dtype=float)
         d = pd.to_datetime(geo["published"], utc=True, errors="coerce").dt.tz_localize(None).dt.normalize()
-        return gex, (geo["sentiment"] >= 0.5).groupby(d).sum()
+        return gex, pd.Series(1, index=geo.index).groupby(d).sum()
 
     def evaluate(self, store: Storage, symbol: str) -> list[dict]:
         out = []
@@ -119,11 +119,11 @@ class Strategi2Swing:
                        odte_kluster=[round(x["strike"] * k, 4) for x in g.get("odte_kluster", [])],
                        nara_gamma_niva=near)
         # geopolitik senaste X timmar
-        geo = store.get_news("GEO", limit=200)
+        geo = store.get_news("MARKNAD", limit=200, impact="high")
         if not geo.empty:
             geo["published"] = pd.to_datetime(geo["published"], utc=True, errors="coerce")
             recent = geo[geo["published"] >= now - pd.Timedelta(hours=int(self.p.get("geopolitics_hours", 48)))]
-            high = recent[recent["sentiment"] >= 0.5]
+            high = recent
             ctx["geopolitik"] = {"antal_allvarliga": int(len(high)),
                                  "rubriker": high["title"].head(5).tolist(),
                                  "forhojd": len(high) >= int(self.p.get("geopolitics_threshold", 3))}
