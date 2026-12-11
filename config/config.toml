@@ -133,12 +133,12 @@ url    = "https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/pr
 # ---------------------------------------------------------------------
 [market]
 provider = "auto"             # auto = yfinance om installerat, annars Yahoos öppna diagram-API
-pause_between_calls = 0.3     # sekunder mellan anrop (skonsamt mot källan)
+pause_between_calls = 1.0     # sekunder mellan anrop (skonsamt mot källan)
 fundamentals_refresh_days = 7
 fundamentals_per_run = 60
 
 [data.refresh_minutes]
-daily_prices  = 60            # dagskurser och volym för alla ~560 symboler
+daily_prices  = 240           # dagskurser och volym för alla ~560 symboler
 intraday      = 5             # 5-minutersstaplar för strategi 1 + volymlarm
 hourly_bars   = 60            # 60-minutersstaplar (4H-analys i strategi 2)
 macro         = 720
