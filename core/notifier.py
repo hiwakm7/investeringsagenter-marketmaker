@@ -15,13 +15,13 @@ from .mailer import MailNotConfigured, send_mail
 log = logging.getLogger("notiser")
 
 
-def notify(cfg, title: str, lines: list[str], priority: str = "default") -> dict:
+def notify(cfg, title: str, lines: list[str], priority: str = "default", bullets: bool = True) -> dict:
     n = dict(cfg.get_path("notify", {}))
     n["ntfy_topic"] = os.environ.get("NTFY_TOPIC") or n.get("ntfy_topic", "")   # miljövariabel går före config
     sent: dict = {}
     if not lines:
         return sent
-    text = "\n".join(f"• {l}" for l in lines)
+    text = "\n".join(f"• {l}" if bullets else l for l in lines)
     if n.get("ntfy_topic"):
         try:
             # JSON-publicering hanterar å/ä/ö korrekt i både titel och text

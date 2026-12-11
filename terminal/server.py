@@ -180,7 +180,9 @@ class Api:
                                             "realranta_sverige", "rantekurva_usa", "rantekurva_sverige", "usa_10y_2y")})
         ev = self.store.get_events()
         nxt = ev[ev["ts"] >= pd.Timestamp.now(tz="UTC")].head(10)
-        out["kalender"] = [{"typ": k, "tid": t.tz_convert("Europe/Stockholm").strftime("%a %d %b %H:%M")}
+        out["kalender"] = [{"typ": k, "tid": t.tz_convert("America/New_York" if k.startswith("RAPPORT ") else
+                                                      "Europe/Stockholm").strftime("%a %d %b" if k.startswith("RAPPORT ")
+                                                                                   else "%a %d %b %H:%M")}
                            for k, t in zip(nxt["kind"], nxt["ts"])]
         return clean(out)
 

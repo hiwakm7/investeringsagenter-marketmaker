@@ -19,6 +19,7 @@ import pandas as pd
 from agents.agent_00_projektledare import (DISCLAIMER, build_sections, extra_sections, num,
                                            pct, render_html)
 from analysis.market_data import close_of
+from analysis.market_story import build_market_analysis, intro_html
 from core.base_agent import BaseAgent
 from core.bus import (ANALYSIS, DATA_UPDATE, OPS_ERROR, OPS_HEALTH, RISK_REVIEW,
                       SIGNALS)
@@ -46,7 +47,9 @@ class Agent06Veckorapport(BaseAgent):
                                   {k: (m.ts if m else None) for k, m in latest.items()},
                                   extra_sections(self.store, self.bus))
         title = f"Veckorapport {week}"
-        intro = self._intro_html(weekly)
+        story = build_market_analysis(self.store, self.ctx.universe, self.bus, "vecka")
+        self.store.kv_set("analys:vecka", story)
+        intro = intro_html(story) + self._intro_html(weekly)
 
         cid_map: dict = {}
         mail_html = render_html(title, sections, embed_images=False, cid_map=cid_map, intro=intro)

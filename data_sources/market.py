@@ -127,6 +127,25 @@ def fetch_fundamentals(session: requests.Session, ticker: str) -> tuple[dict, st
     return {}, "ingen"
 
 
+def fetch_earnings_dates(ticker: str) -> list[pd.Timestamp]:
+    """Nästa rapportdatum enligt yfinance (Ticker.calendar). Klockslag är okänt – datumet sparas kl 00:00 New York."""
+    if yf is None:
+        raise RuntimeError("yfinance saknas")
+    cal = yf.Ticker(ticker).calendar
+    raw = cal.get("Earnings Date") if isinstance(cal, dict) else None
+    if raw is None and hasattr(cal, "loc"):
+        try:
+            raw = list(cal.loc["Earnings Date"])
+        except KeyError:
+            raw = None
+    days = raw if isinstance(raw, (list, tuple)) else [raw] if raw is not None else []
+    out = []
+    for d in days[:1]:                       # yfinance ger ibland ett intervall; första dagen räcker
+        ts = pd.Timestamp(d)
+        out.append(ts.tz_localize("America/New_York") if ts.tzinfo is None else ts)
+    return out
+
+
 _SEC_CIK: dict[str, int] = {}
 SEC_CONCEPTS = {
     "Revenues": "omsattning", "RevenueFromContractWithCustomerExcludingAssessedTax": "omsattning",

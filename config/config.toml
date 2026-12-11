@@ -359,6 +359,18 @@ minute         = 0
 timezone       = "Europe/Stockholm"
 catch_up_hours = 24
 
+# Dagsrapport (marknadsanalys): skrivs och skickas en gång per vardag efter klockslaget
+[schedule.daily_report]
+enabled        = true
+hour           = 22
+minute         = 0
+weekdays       = [0, 1, 2, 3, 4]   # 0 = måndag … 4 = fredag
+timezone       = "Europe/Stockholm"
+
+[report]
+# Notiserna länkar till {public_url}/reports/<fil> (GitHub Pages för data-state-grenen)
+public_url = "https://hiwakm7.github.io/investeringsagenter-marketmaker"
+
 [email]
 # Mottagare, avsändare och applösenord läses från .env
 to_env       = "EMAIL_TO"

@@ -4,6 +4,7 @@
     python main.py daemon              # dygnet runt (agent 04 schemalägger, veckomejl söndag 10:00)
     python main.py agent 05            # kör en enskild agent
     python main.py veckorapport        # bygg veckorapporten nu (skickar mejl om --skicka)
+    python main.py dagsrapport         # bygg dagens marknadsanalys nu (skickar notis/mejl om --skicka)
     python main.py testmejl            # kontrollera e-postinställningarna
     python main.py status              # visa agenternas hälsa
     python main.py kontroll            # testa alla API:er och inställningar
@@ -64,6 +65,7 @@ def main(argv=None) -> int:
     t.add_argument("--port", type=int, default=8050)
     a = sub.add_parser("agent"); a.add_argument("id", choices=sorted(AGENTS))
     v = sub.add_parser("veckorapport"); v.add_argument("--skicka", action="store_true")
+    dr = sub.add_parser("dagsrapport"); dr.add_argument("--skicka", action="store_true")
     sub.add_parser("testmejl")
     sub.add_parser("status")
     sub.add_parser("kontroll")
@@ -109,6 +111,10 @@ def main(argv=None) -> int:
             ctx.store.job_done("veckorapport")
         print(res)
         return 0
+    if args.cmd == "dagsrapport":
+        from analysis.daily_report import write_daily_report
+        print(write_daily_report(ctx, send=args.skicka))
+        return 0
     if args.cmd == "testmejl":
         from core.mailer import send_mail
         to = send_mail(ctx.config, "Test från investeringsagenterna",
@@ -147,6 +153,7 @@ def cloud_run(ctx, state_info, push: bool = True) -> int:
         weekly = r.ok
         if r.ok:
             ctx.store.job_done("veckorapport")
+    daily = _daily_report(ctx)
     site = PROJECT_ROOT / "site" / "index.html"
     try:
         exp = export_terminal(ctx, site)
@@ -162,6 +169,7 @@ def cloud_run(ctx, state_info, push: bool = True) -> int:
     summary = {
         "agenter": {r.agent_id: ("OK" if r.ok else f"FEL: {r.error}") for r in results},
         "veckorapport": weekly,
+        "dagsrapport": daily,
         "signaler": sig.payload.get("sammanfattning") if sig else None,
         "godkanda_senaste_2h": [m.payload.get("ticker") + " " + str(m.payload.get("slutligt_forslag"))
                                 for m in ctx.bus.recent("signal.approved", since=since)],
@@ -171,6 +179,19 @@ def cloud_run(ctx, state_info, push: bool = True) -> int:
     print("\n=== SAMMANFATTNING ===\n" + json.dumps(summary, ensure_ascii=False, indent=1, default=str))
     ok = all(r.ok for r in results) and "fel" not in saved
     return 0 if ok else 1
+
+
+def _daily_report(ctx):
+    """Dagsanalysen uppdateras varje körning (terminalens Rapporter-flik); rapport + notis när den är due."""
+    from analysis.daily_report import daily_due, write_daily_report
+    from analysis.market_story import build_market_analysis
+    try:
+        if daily_due(ctx.config, ctx.store):
+            return write_daily_report(ctx, send=True)
+        ctx.store.kv_set("analys:dag", build_market_analysis(ctx.store, ctx.universe, ctx.bus, "dag"))
+        return None
+    except Exception as e:  # noqa: BLE001 – en rapport som fallerar ska inte stoppa sparningen
+        return {"fel": f"{type(e).__name__}: {e}"}
 
 
 if __name__ == "__main__":

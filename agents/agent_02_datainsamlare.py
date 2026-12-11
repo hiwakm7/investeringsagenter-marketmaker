@@ -175,9 +175,10 @@ class Agent02Datainsamlare(BaseAgent):
         out = {}
         times = self.cfg.get_path("events.times_new_york", {})
         if self.ctx.demo:
-            for kind, ts in demo.demo_events().items():
+            for kind, ts in {**demo.demo_events(), **demo.demo_earnings(self._earnings_tickers())}.items():
                 out[kind] = self.store.upsert_events(kind, ts, "DEMO")
             return out
+        out.update(self._earnings_dates())
         key = self.cfg.secret("macro.fred.api_key_env")
         if key:
             for kind, rid in self.cfg.get_path("events.fred_release_ids", {}).items():
@@ -197,6 +198,24 @@ class Agent02Datainsamlare(BaseAgent):
         if "CPI" not in out:
             self.errors.append({"typ": "kalender", "objekt": "CPI",
                                 "fel": "KPI-datum kräver FRED_API_KEY i .env – CPI-nivåer används inte"})
+        return out
+
+    def _earnings_tickers(self) -> list[str]:
+        return list(self.cfg.get_path("news.focus_tickers", []) or [])
+
+    def _earnings_dates(self) -> dict:
+        """Nästa rapportdatum för Mag7 via yfinance, sparas som events med kind "RAPPORT AAPL" osv."""
+        out = {}
+        for t in self._earnings_tickers():
+            try:
+                days = market.fetch_earnings_dates(t)
+                if days:
+                    with self.store.conn() as c:     # ersätt tidigare uppskattningar framåt i tiden
+                        c.execute("DELETE FROM events WHERE kind=? AND ts>=?",
+                                  (f"RAPPORT {t}", pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%dT%H:%M:%SZ")))
+                    out[f"RAPPORT {t}"] = self.store.upsert_events(f"RAPPORT {t}", days, "yfinance (datum, tid okänd)")
+            except Exception as e:  # noqa: BLE001
+                self._err("kalender", f"RAPPORT {t}", e)
         return out
 
     def _job_fundamentals(self) -> dict:

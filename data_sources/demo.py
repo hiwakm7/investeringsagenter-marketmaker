@@ -94,6 +94,13 @@ def demo_events() -> dict[str, list[pd.Timestamp]]:
             "FOMC": [pd.Timestamp(d.year, d.month, d.day, 14, 0, tz=tz) for d in fomc]}
 
 
+def demo_earnings(tickers: list[str]) -> dict[str, list[pd.Timestamp]]:
+    """Påhittade men stabila rapportdatum (2–40 dagar fram) för demoläget."""
+    today = pd.Timestamp.today().normalize()
+    return {f"RAPPORT {t}": [(today + pd.Timedelta(days=int(_rng("rapport" + t).integers(2, 40)))).tz_localize("America/New_York")]
+            for t in tickers}
+
+
 def demo_gex(proxy: str, spot: float) -> dict:
     r = _rng("gex" + proxy)
     return {"spot": spot, "total_gex_mdr": float(r.normal(1, 2)), "call_wall": round(spot * 1.03, 2),
