@@ -92,3 +92,35 @@ def test_write_daily_report(demo_ctx):
     assert DISCLAIMER in html
     assert res["url"].endswith(".html") and "/reports/dagsrapport_" in res["url"]
     assert demo_ctx.store.kv_get("analys:dag")["period"] == "dag"
+
+
+# ------------------------------------------------------------ del D: aktualitetsrankning
+def test_relevance_scores_and_reasons(demo_ctx):
+    from analysis.relevance import compute_relevance
+    store, uni, bus = demo_ctx.store, demo_ctx.universe, demo_ctx.bus
+    # en ticker med ny godkänd signal + volymlarm ska hamna överst
+    t = uni.stocks()[0]
+    bus.publish("05", "*", "signal.proposal", {"signals": [
+        {"ticker": t, "strategi": "s3_fundamental", "tidsram": None, "status": "NY SIGNAL", "action": "KÖP"}],
+        "s3_kandidater": [t]})
+    bus.publish("01", "*", "risk.review", {"signalgranskning": [
+        {"ticker": t, "strategi": "s3_fundamental", "tidsram": None, "beslut": "GODKÄND", "slutligt_forslag": "KÖP"}]})
+    bus.publish("03", "00", "volume.alert", {"larm": [{"ticker": t, "typ": "dagsvolym", "ganger_normalt": 3.2}]})
+    rel = compute_relevance(store, uni, bus)
+    rows = rel["rankning"]
+    assert all(0 <= r["poang"] <= 100 for r in rows)
+    assert rows[0]["ticker"] == t
+    assert "Signal" in rows[0]["skal"] and "Volym 3,2×" in rows[0]["skal"]
+    assert all(r["skal"] for r in rows if r["poang"] > 0)
+    assert all(not r["skal"] for r in rows if r["poang"] == 0)
+
+
+def test_relevance_in_api_and_snapshot(demo_ctx):
+    from terminal.server import Api
+    AGENTS["03"](demo_ctx).run()
+    api = Api(demo_ctx)
+    r = api.relevance({})
+    assert r["rankning"] and 0 <= r["rankning"][0]["poang"] <= 100
+    from terminal.export import build_static
+    static = build_static(demo_ctx)
+    assert static["/api/relevance"]["rankning"]

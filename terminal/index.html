@@ -329,7 +329,7 @@ async function loadIdag(){
   st.innerHTML=`<div><div class="big">${{ok:"Allt fungerar",warn:"Något behöver kollas",bad:"Fel"}[lvl]}</div>
     <div>Senaste körning: <b>${last?stamp(last)+" ("+rel(last)+")":"–"}</b></div><div class="muted small">${why}</div></div>`;
   // mest aktuella
-  const R=(rl.rankning||[]).slice(0,15);$("d-rel-n").textContent=R.length?`topp ${R.length}`:"";
+  const R=(rl.rankning||[]).filter(r=>(r.poang||0)>0).slice(0,15);$("d-rel-n").textContent=R.length?`topp ${R.length}`:"";
   listCard("d-rel",R,relRow,"Rankningen räknas fram av analytikern (agent 03) vid varje körning. Den visas här efter nästa körning.",15);
   // agera / bevaka
   const sig=s.signaler||[];

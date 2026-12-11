@@ -18,6 +18,7 @@ from analysis import charts
 from analysis import indicators as ind
 from analysis.market_data import close_of, load_macro
 from core.base_agent import BaseAgent
+from analysis.relevance import compute_relevance
 from analysis.volume import daily_volume_alert, intraday_volume_alerts
 from core.bus import ANALYSIS
 
@@ -39,11 +40,18 @@ class Agent03Analytiker(BaseAgent):
 
     def step(self) -> dict:
         vol = self._volume_alerts()                       # var 5:e minut
+        rel = self._relevance()                           # aktualitetsrankning varje körning
         if not self.store.job_due("03:analys", 1):        # full analys en gång i timmen
-            return {"volymlarm": len(vol)}
+            return {"volymlarm": len(vol), "aktualitet_topp": rel}
         res = self._full_analysis()
         self.store.job_done("03:analys")
-        return {**res, "volymlarm": len(vol)}
+        return {**res, "volymlarm": len(vol), "aktualitet_topp": rel}
+
+    # ------------------------------------------------------------ aktualitet
+    def _relevance(self) -> list[str]:
+        self._aktualitet = compute_relevance(self.store, self.ctx.universe, self.bus)
+        self.store.kv_set("aktualitet", self._aktualitet)
+        return [f"{r['ticker']} {r['poang']:.0f}" for r in self._aktualitet["rankning"][:3] if r["poang"] > 0]
 
     # ------------------------------------------------------------ ovanlig volym
     def _volume_alerts(self) -> list[dict]:
@@ -92,6 +100,7 @@ class Agent03Analytiker(BaseAgent):
             "topplistor": self._toplists(assets),
             "makro": macro,
             "diagram": self.charts,
+            "aktualitet": getattr(self, "_aktualitet", None) or self.store.kv_get("aktualitet"),
         }
         self.send("*", ANALYSIS, payload)
         return {"analyserade": len(assets), "diagram": len(self.charts),

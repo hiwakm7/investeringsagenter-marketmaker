@@ -256,7 +256,7 @@ class Api:
 
     def relevance(self, q) -> dict:
         """Aktualitetsrankning (agent 03): topp-listan med poäng 0–100 och skäl."""
-        r = self._latest("analysis.report").get("aktualitet") or {}
+        r = self.store.kv_get("aktualitet") or self._latest("analysis.report").get("aktualitet") or {}
         return clean({"ts": r.get("ts"), "rankning": r.get("rankning", []), "vikter": r.get("vikter", {})})
 
     def analyses(self, q) -> dict:

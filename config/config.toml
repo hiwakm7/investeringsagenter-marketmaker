@@ -367,6 +367,26 @@ minute         = 0
 weekdays       = [0, 1, 2, 3, 4]   # 0 = måndag … 4 = fredag
 timezone       = "Europe/Stockholm"
 
+# Aktualitetsrankning (agent 03, varje körning): poäng 0–100 = summan nedan, kapad vid 100.
+# "Idag" = senaste 24 timmarna. Poängen visar var det händer något i data – inte en köprekommendation.
+[relevance]
+ny_signal        = 40       # ny godkänd KÖP/SÄLJ-signal
+bevaka           = 20       # setup i läget BEVAKA
+volym_per_ganger = 10       # volymlarm: 10 × gånger normal volym …
+volym_max        = 30       # … högst 30
+high_nyhet       = 15       # per HIGH-nyhet …
+high_max         = 30       # … högst 30
+mid_nyhet        = 5        # MID-nyhet
+mid_max          = 5
+rorelse_per_z    = 5        # dagsrörelse: 5 × antal standardavvikelser …
+rorelse_max      = 20       # … högst 20
+insyn            = 10       # insynsaffär senaste 7 dagarna
+insyn_stor       = 20       # … över gränsen nedan
+insyn_stor_grans = 1000000
+nara_niva        = 10       # inom nara_niva_pct från orörd likviditets- eller gammanivå
+nara_niva_pct    = 0.005
+s3_kandidat      = 10
+
 [report]
 # Notiserna länkar till {public_url}/reports/<fil> (GitHub Pages för data-state-grenen)
 public_url = "https://hiwakm7.github.io/investeringsagenter-marketmaker"

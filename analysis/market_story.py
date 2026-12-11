@@ -516,9 +516,9 @@ def _section_act(ctx) -> tuple[dict, list[str]]:
 
 # ------------------------------------------------------------ d) Mest aktuella
 def _section_relevant(ctx) -> dict:
-    rel = ctx["ana"].get("aktualitet") or {}
+    rel = ctx["store"].kv_get("aktualitet") or ctx["ana"].get("aktualitet") or {}
     rows = [[r["ticker"] if (r.get("namn") or r["ticker"]) == r["ticker"] else f"{r['namn']} ({r['ticker']})", str(int(round(r.get("poang", 0)))),
-             ", ".join(r.get("skal", [])) or "–"] for r in rel.get("rankning", [])[:10]]
+             ", ".join(r.get("skal", [])) or "–"] for r in rel.get("rankning", [])[:10] if r.get("poang", 0) > 0]
     return {"id": "aktuella", "rubrik": "Mest aktuella",
             "block": [_table(["Ticker", "Poäng (0–100)", "Skäl"], rows, "Topp 10 efter aktualitetspoäng",
                              "Aktualitetsrankningen saknas i senaste analysen.")]}
