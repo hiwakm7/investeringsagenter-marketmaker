@@ -252,6 +252,15 @@ class Api:
         fc = self._latest("analysis.report").get("makro", {}).get("prognosuppfoljning", {})
         return {"tackning": rows, "prognosuppfoljning": fc}
 
+    def relevance(self, q) -> dict:
+        """Aktualitetsrankning (agent 03): topp-listan med poäng 0–100 och skäl."""
+        r = self._latest("analysis.report").get("aktualitet") or {}
+        return clean({"ts": r.get("ts"), "rankning": r.get("rankning", []), "vikter": r.get("vikter", {})})
+
+    def analyses(self, q) -> dict:
+        """Senaste dags- och veckoanalys (block för terminalens Rapporter-flik)."""
+        return clean({"dag": self.store.kv_get("analys:dag"), "vecka": self.store.kv_get("analys:vecka")})
+
     def symbols(self, q) -> dict:
         u = self.ctx.universe
         return {"instrument": [{"ticker": t, "namn": v.get("name", t)} for t, v in u.instruments.items()],
@@ -260,7 +269,8 @@ class Api:
 
 ROUTES = {"/api/overview": "overview", "/api/signals": "signals", "/api/bars": "bars", "/api/macro": "macro",
           "/api/market": "market", "/api/news": "news", "/api/insider": "insider", "/api/journal": "journal",
-          "/api/logs": "logs", "/api/reports": "reports", "/api/symbols": "symbols", "/api/coverage": "coverage"}
+          "/api/logs": "logs", "/api/reports": "reports", "/api/symbols": "symbols", "/api/coverage": "coverage",
+          "/api/relevance": "relevance", "/api/analyses": "analyses"}
 
 
 def make_handler(api: Api, token: str):
