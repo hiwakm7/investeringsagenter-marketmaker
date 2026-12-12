@@ -29,7 +29,8 @@ class Context:
         if not hasattr(self, "_universe"):
             from data_sources.universe import Universe
             db = self.config.path("general.db_path")
-            self._universe = Universe(self.config, db.parent / "universe.json", demo=self.demo)
+            name = "universe_demo.json" if self.demo else "universe.json"
+            self._universe = Universe(self.config, db.parent / name, demo=self.demo)
         return self._universe
 
     @property

@@ -6,6 +6,7 @@ Nyckeltal:  yfinance om installerat; för amerikanska bolag även SEC EDGAR (off
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 import numpy as np
@@ -23,12 +24,42 @@ except ImportError:  # pragma: no cover
     yf = None
 
 
+class YahooRateLimited(RuntimeError):
+    """yfinance fick 429 (Too Many Requests) – yfinance sväljer felet, så det fångas från dess logg."""
+
+
+class _YfErrors(logging.Handler):
+    def __init__(self):
+        super().__init__(logging.DEBUG)
+        self.hits: list[str] = []
+
+    def emit(self, record):
+        msg = record.getMessage()
+        if "RateLimit" in msg or "Too Many Requests" in msg or "429" in msg:
+            self.hits.append(msg[:200])
+
+
+@contextmanager
+def yf_rate_limit_check():
+    """Kastar YahooRateLimited om yfinance loggade ett 429 under blocket (yf.download returnerar då bara tomt)."""
+    h = _YfErrors()
+    lg = logging.getLogger("yfinance")
+    lg.addHandler(h)
+    try:
+        yield
+    finally:
+        lg.removeHandler(h)
+    if h.hits:
+        raise YahooRateLimited(f"429 Too Many Requests från Yahoo (yfinance): {h.hits[0]}")
+
+
 # ---------------------------------------------------------------- kurser
 def fetch_prices(session: requests.Session, ticker: str, start: str,
                  provider: str = "auto") -> pd.DataFrame:
     if provider in ("auto", "yfinance") and yf is not None:
-        df = yf.download(ticker, start=start, auto_adjust=False, progress=False,
-                         multi_level_index=False)
+        with yf_rate_limit_check():
+            df = yf.download(ticker, start=start, auto_adjust=False, progress=False,
+                             multi_level_index=False)
         if not df.empty:
             df = df.rename(columns=str.lower).rename(columns={"adj close": "adj_close"})
             df.index = pd.to_datetime(df.index).tz_localize(None)
@@ -42,7 +73,8 @@ def fetch_prices_batch(tickers: list[str], period: str = "1mo") -> dict[str, pd.
     """Snabb uppdatering av många symboler i ett anrop (kräver yfinance)."""
     if yf is None or not tickers:
         return {}
-    raw = yf.download(tickers, period=period, auto_adjust=False, progress=False, group_by="ticker", threads=True)
+    with yf_rate_limit_check():
+        raw = yf.download(tickers, period=period, auto_adjust=False, progress=False, group_by="ticker", threads=True)
     out = {}
     for t in tickers:
         try:
@@ -115,9 +147,9 @@ YF_KEYS = {
 }
 
 
-def fetch_fundamentals(session: requests.Session, ticker: str) -> tuple[dict, str]:
-    """Returnerar (nyckeltal, källa)."""
-    if yf is not None:
+def fetch_fundamentals(session: requests.Session, ticker: str, use_yahoo: bool = True) -> tuple[dict, str]:
+    """Returnerar (nyckeltal, källa). use_yahoo=False (Yahoo spärrad): bara SEC EDGAR för USA."""
+    if use_yahoo and yf is not None:
         info = yf.Ticker(ticker).info or {}
         m = {sv: info.get(en) for en, sv in YF_KEYS.items() if isinstance(info.get(en), (int, float))}
         if m:

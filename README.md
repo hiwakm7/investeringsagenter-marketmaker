@@ -36,6 +36,8 @@ beskrivning. Standardvärdena (stopp bortom veken, mål 2R/3R) ändrar du i `con
 | Källa | Data | Nyckel |
 |---|---|---|
 | Yahoo Finance (+ yfinance) | kurser, 5m/1h-staplar, nyckeltal, optionskedjor, 13F | nej |
+| Coinbase Exchange | reserv: 5m/1h-staplar BTC-USD, ETH-USD när Yahoo är spärrat | nej |
+| Twelve Data | reserv: 5m/1h-staplar QQQ, SPY när Yahoo är spärrat (8/min, 800/dag) | ja (gratis) |
 | Wikipedia | S&P 500, Nasdaq 100, OMXS30 (uppdateras varje vecka) | nej |
 | FRED | Fed-ränta, KPI, PCE, arbetslöshet, NFP, statsräntor; tider för KPI/NFP/FOMC | **gratis nyckel rekommenderas** |
 | Riksbanken SWEA | styrränta, statsobligationer, STIBOR | valfri |
@@ -128,12 +130,24 @@ Notiserna går till e-post (`EMAIL_TO` i `.env`). För push till mobilen install
    * *Network access*: **Limited**, kryssa i *Allow package managers* och lägg till under *Allowed domains*:
      `query1.finance.yahoo.com, query2.finance.yahoo.com, fc.yahoo.com, feeds.finance.yahoo.com, fred.stlouisfed.org,
      api.stlouisfed.org, api.riksbank.se, statistikdatabasen.scb.se, ec.europa.eu, www.sec.gov, data.sec.gov,
-     cdn.finra.org, marknadssok.fi.se, en.wikipedia.org, news.google.com, www.federalreserve.gov, ntfy.sh`
-   * *Environment variables*: `FRED_API_KEY`, `SEC_CONTACT_EMAIL`, `NTFY_TOPIC`
+     cdn.finra.org, marknadssok.fi.se, en.wikipedia.org, news.google.com, www.federalreserve.gov, ntfy.sh,
+     api.twelvedata.com, api.exchange.coinbase.com`
+   * *Environment variables*: `FRED_API_KEY`, `SEC_CONTACT_EMAIL`, `NTFY_TOPIC`, `TWELVEDATA_API_KEY` (gratis på twelvedata.com –
+     reservkälla för QQQ/SPY när Yahoo svarar 429)
 2. Starta en session och skriv: *"Följ CLAUDE.md. Kör python -m pytest -q, python main.py kontroll och sedan python main.py cloud-run."*
 3. Schemalägg `python main.py cloud-run` (t.ex. varje timme vardagar 08–22) och en söndagskörning kl. 10:00.
 4. Terminalen: grenen **data-state** → `index.html` (ladda ner, eller slå på GitHub Pages för grenen data-state, mapp `/ (root)`).
    Rapporterna ligger i `reports/` på samma gren. Notiser kommer i appen **ntfy**.
+
+**Yahoo 429 i molnet:** Yahoo svarar ofta *429 Too Many Requests* till molnets IP-adresser. Vid första 429
+stoppas alla Yahoo-anrop och spärren sparas i databasen (30 min, sedan 60, 120 … högst 4 h; ett lyckat anrop
+återställer). Under spärren hämtas 5m/60m-staplar för BTC-USD/ETH-USD från Coinbase och för QQQ/SPY från
+Twelve Data (`TWELVEDATA_API_KEY`). Terminskontrakt och index har ingen reservkälla och blir gamla – då avvisar
+riskmanagern strategi 1-signaler vars 5m-data är äldre än 30 min under handelstid. Terminalens *Idag* visar
+**Datastatus** (ålder och källa per instrument) och när spärren släpper.
+
+**Demoläget** (`--demo`) använder `data/demo.db`, `reports_demo/` och `logs_demo/` och rör aldrig `data/agents.db`.
+`cloud-run` vägrar köra i demoläge.
 
 Begränsningar i molnet: körningar högst en gång i timmen (5-minutersstrategin och volymlarm i realtid blir
 fördröjda), ingen levande terminal (en ögonblicksbild per körning) och e-post via SMTP är ofta blockerad.

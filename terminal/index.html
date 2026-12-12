@@ -87,6 +87,9 @@ canvas{width:100%;display:block;border-radius:10px;touch-action:none}
 .bar{height:8px;border-radius:6px;background:var(--chip);overflow:hidden;width:100%;margin-top:6px}
 .bar span{display:block;height:100%;background:var(--acc);border-radius:6px}
 .score{font-weight:700;font-variant-numeric:tabular-nums;min-width:34px;text-align:right}
+.ds{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.ds .cell{border:1px solid var(--line);border-left:4px solid var(--dim);border-radius:8px;padding:6px 10px}
+.ds .gron{border-left-color:var(--up)}.ds .gul{border-left-color:var(--warn)}.ds .rod{border-left-color:var(--down)}
 .flag{background:var(--warnbg);color:var(--txt);border-left:4px solid var(--warn);padding:8px 12px;margin:6px 0;border-radius:8px;font-size:15px}
 .tip{position:relative;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;margin-left:2px;border-radius:50%;
   color:var(--blue);cursor:help;font-size:14px;font-weight:400;vertical-align:middle}
@@ -134,6 +137,7 @@ pre.log{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white
       <div class="card"><h3>Viktiga nyheter idag <span class="count" id="d-news-n"></span></h3><div id="d-news"></div></div>
       <div class="card"><h3>Ovanlig volym <span class="count" id="d-vol-n"></span></h3><div id="d-vol"></div></div>
       <div class="card span2"><h3>Makroflaggor</h3><div id="d-flags"></div></div>
+      <div class="card span2"><h3>Datastatus <span class="count" id="d-data-n"></span></h3><div id="d-data"></div></div>
     </div>
   </section>
 
@@ -317,6 +321,7 @@ function setTheme(t){document.documentElement.dataset.theme=t;$("theme").textCon
 /* ---------------- IDAG ---------------- */
 async function loadIdag(){
   const [d,s,n,rl]=await Promise.all([api("/api/overview"),api("/api/signals"),api("/api/news?impact=high&n=300"),api("/api/relevance")]);
+  api("/api/datastatus").then(renderDataStatus).catch(console.error);
   if(!window.STATIC_DATA&&d.demo){$("banner").style.display="block";$("banner").textContent="DEMOLÄGE – all data är påhittad"}
   const ag=d.agenter||[],bad=ag.filter(a=>a.status&&a.status!="OK"),dr=d.drift||{},errs=d.fel||[];
   const last=ag.map(a=>a.last_run).filter(Boolean).sort().pop();
@@ -351,6 +356,18 @@ async function loadIdag(){
     "Ingen ovanlig volym senaste 48 timmarna.");
   const fl=d.makroflaggor||[];
   $("d-flags").innerHTML=fl.length?fl.map(x=>`<div class="flag">${esc(x)}</div>`).join(""):`<div class="empty">Riskmanagern (agent 01) har inga makroflaggor just nu.</div>`}
+/* Datastatus: ålder räknas mot klockan NU (även i den exporterade filen) – grön < 30 min, gul 30–120, röd äldre */
+function renderDataStatus(ds){const box=$("d-data");if(!box)return;const rows=ds.rader||[],y=ds.yahoo||{};
+  const age=r=>r.senaste_stapel?(Date.now()-new Date(r.senaste_stapel)-5*60e3)/60e3:null;
+  const col=m=>m==null||m>120?"rod":m>=30?"gul":"gron";
+  const txt=m=>m==null?"saknas":m<120?`${Math.max(0,Math.round(m))} min`:m<2880?`${(m/60).toFixed(1).replace(".",",")} h`:`${Math.round(m/1440)} dygn`;
+  const until=y.sparrad_till&&new Date(y.sparrad_till)>Date.now()?new Date(y.sparrad_till):null;
+  const bad=rows.filter(r=>col(age(r))!="gron").length;$("d-data-n").textContent=rows.length?`${bad} av ${rows.length} gamla`:"";
+  const head=until?`<div class="flag">Yahoo svarade 429 och är spärrat till <b>${until.toLocaleTimeString("sv-SE",{hour:"2-digit",minute:"2-digit"})}</b> – reservkällor (Coinbase, Twelve Data) används för BTC/ETH och QQQ/SPY, övriga blir gamla.</div>`
+    :`<div class="muted small" style="margin-bottom:8px">Yahoo: inte spärrat.</div>`;
+  box.innerHTML=head+(rows.length?`<div class="ds">${rows.map(r=>{const m=age(r);return `<div class="cell ${col(m)} click" data-chart="${esc(r.ticker)}|5m">
+    <b>${esc(r.ticker)}</b><div class="small">${txt(m)}</div><div class="muted small">${esc(r.kalla||"okänd")}</div></div>`}).join("")}</div>`
+    :`<div class="empty">Inga 5m-staplar sparade ännu.</div>`)}
 function relRow(r){const p=Math.max(0,Math.min(100,r.poang||0));
   return `<div class="row click" data-chart="${esc(r.ticker)}|${r.huvudinstrument?"5m":"1d"}"><span class="score">${nf(p,0)}</span>
     <div class="grow"><b>${esc(r.ticker)}</b> <span class="muted small">${esc(r.namn||"")}</span>

@@ -14,8 +14,8 @@ Allt är redan byggt och testat. Bygg inte om något – kör kommandona nedan.
 | Uppgift | Kommando |
 |---|---|
 | Installera | `pip install -r requirements.txt` |
-| Testa (ska ge 62 gröna) | `python -m pytest -q` |
-| Prova utan nätverk | `python main.py --demo run` |
+| Testa (ska ge 87 gröna) | `python -m pytest -q` |
+| Prova utan nätverk (använder data/demo.db) | `python main.py --demo run` |
 | Kontrollera alla API:er | `python main.py kontroll` |
 | **En schemalagd körning** | `python main.py cloud-run` |
 | Veckorapport direkt | `python main.py veckorapport --skicka` |
@@ -29,11 +29,17 @@ Allt är redan byggt och testat. Bygg inte om något – kör kommandona nedan.
    Skriver dagsrapporten (`reports/dagsrapport_ÅÅÅÅ-MM-DD.html`) och skickar notis om det är vardag efter 22:00 och den inte redan skickats i dag; annars uppdateras bara dagsanalysen i terminalen.
 4. Bygger terminalen som en fristående fil och skickar notiser via ntfy.
 5. Sparar databas + `index.html` + `reports/` som EN commit på `data-state` (force-push). Pusha aldrig data till main.
-Avslutas med en SAMMANFATTNING. Exitkod 1 = någon agent eller sparningen fallerade; läs då `logs/agents.log`.
+Avslutas med en SAMMANFATTNING (inkl. "datafel": Yahoo-spärr, reservkällor, misslyckade symboler). Exitkod 1 = någon agent eller sparningen fallerade; läs då `logs/agents.log`.
+`cloud-run` vägrar köra (exitkod 1) med `--demo` eller om databasen innehåller rader med källan DEMO.
+
+## Yahoo 429 och gammal data
+- Vid första 429 från Yahoo spärras alla Yahoo-anrop (`yahoo:spärrad_till` i kv-tabellen, 30 min → dubblering till max 4 h). Kringgå aldrig spärren.
+- Reservkällor för 5m/60m: Coinbase (BTC-USD, ETH-USD) och Twelve Data (QQQ, SPY, kräver `TWELVEDATA_API_KEY`). Terminer/index har ingen reserv.
+- Agent 01 avvisar strategi 1-signaler om 5m-data (instrument eller SMT-par) är > 30 min gammal under handelstid, och strategi 2 4h om 60m-data är > 6 h.
 
 ## Miljövariabler (sätts i molnmiljön, inte i repot)
 `FRED_API_KEY` (KPI/NFP/FOMC-tider), `SEC_CONTACT_EMAIL` (krävs av SEC), `NTFY_TOPIC` (push-notiser).
-Valfritt: `EMAIL_TO`, `EMAIL_USER`, `EMAIL_APP_PASSWORD` (SMTP är ofta blockerat i molnet – då används ntfy).
+Valfritt: `TWELVEDATA_API_KEY` (reservkälla QQQ/SPY), `EMAIL_TO`, `EMAIL_USER`, `EMAIL_APP_PASSWORD` (SMTP är ofta blockerat i molnet – då används ntfy).
 
 ## Felsökning
 - `kontroll` visar FEL med ProxyError/403 → domänen saknas i miljöns Allowed domains (listan finns i README).

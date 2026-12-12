@@ -263,6 +263,16 @@ class Api:
         """Senaste dags- och veckoanalys (block för terminalens Rapporter-flik)."""
         return clean({"dag": self.store.kv_get("analys:dag"), "vecka": self.store.kv_get("analys:vecka")})
 
+    def datastatus(self, q) -> dict:
+        """Ålder och källa för 5m-data per huvudinstrument + när Yahoo-spärren upphör (fliken Idag)."""
+        from core import freshness
+        from data_sources.yahoo_guard import YahooGuard
+        rows = freshness.data_status(self.store, list(self.ctx.universe.instruments), "5m")
+        return {"rader": [{k: r[k] for k in ("ticker", "senaste_stapel", "minuter", "kalla", "farg", "handelstid")}
+                          for r in rows],
+                "yahoo": YahooGuard(self.store).status(),
+                "skapad": pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds")}
+
     def symbols(self, q) -> dict:
         u = self.ctx.universe
         return {"instrument": [{"ticker": t, "namn": v.get("name", t)} for t, v in u.instruments.items()],
@@ -272,7 +282,7 @@ class Api:
 ROUTES = {"/api/overview": "overview", "/api/signals": "signals", "/api/bars": "bars", "/api/macro": "macro",
           "/api/market": "market", "/api/news": "news", "/api/insider": "insider", "/api/journal": "journal",
           "/api/logs": "logs", "/api/reports": "reports", "/api/symbols": "symbols", "/api/coverage": "coverage",
-          "/api/relevance": "relevance", "/api/analyses": "analyses"}
+          "/api/relevance": "relevance", "/api/analyses": "analyses", "/api/datastatus": "datastatus"}
 
 
 def make_handler(api: Api, token: str):

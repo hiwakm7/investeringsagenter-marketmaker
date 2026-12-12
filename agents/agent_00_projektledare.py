@@ -4,6 +4,8 @@ Sammanställer det de andra agenterna rapporterar till en rapport:
   * reports/senaste_rapport.html  (skrivs över varje körning)
   * reports/rapport_ÅÅÅÅ-MM-DD.html + .md + .json (en per dag, sparas)
 Rapporten visar förslagen EFTER riskgranskning (agent 01), inte råförslagen.
+Avsnittet "Datafel" listar jobb/symboler som misslyckades, Yahoo-spärren och vilka reservkällor som användes.
+Är Yahoo spärrat i mer än 2 körningar i rad skickas EN notis (inte vid varje körning).
 """
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ import pandas as pd
 from core.base_agent import BaseAgent
 from core.bus import ANALYSIS, DATA_UPDATE, OPS_HEALTH, REPORT, RISK_REVIEW, SIGNALS
 from core.notifier import notify
+from data_sources.yahoo_guard import YahooGuard
 
 VOLUME_ALERT, INSIDER_NEW, SIGNAL_APPROVED = "volume.alert", "insider.new", "signal.approved"
 
@@ -40,6 +43,9 @@ class Agent00Projektledare(BaseAgent):
 
     def step(self) -> dict:
         sent = self._notifications()                      # var 5:e minut
+        yn = self._yahoo_block_notice()
+        if yn:
+            sent["yahoo_sparr"] = yn
         if not self.store.job_due("00:rapport", 1):       # full rapport en gång i timmen
             return {"notiser": sent}
         res = self._report()
@@ -100,6 +106,27 @@ class Agent00Projektledare(BaseAgent):
             out["signaler"] = len(lines)
         return out
 
+    def _yahoo_block_notice(self) -> int | None:
+        """Räknar körningar i rad med Yahoo spärrat; notis en gång när det blir fler än 2."""
+        key, sent_key = "yahoo:spärrade_körningar", "yahoo:spärrnotis_skickad"
+        guard = YahooGuard.from_config(self.store, self.cfg)
+        if not guard.is_blocked():
+            if self.store.kv_get(key):
+                self.store.kv_set(key, 0)
+                self.store.kv_set(sent_key, False)
+            return None
+        n = int(self.store.kv_get(key, 0) or 0) + 1
+        self.store.kv_set(key, n)
+        if n > 2 and not self.store.kv_get(sent_key):
+            d = data_errors(self.store, self.bus)
+            lines = [f"Yahoo har svarat 429 och varit spärrat {n} körningar i rad (nu till {guard.until_text()}).",
+                     "Reservkällor: " + (", ".join(f"{k} ({v['kalla']})" for k, v in d["reservkallor"].items()) or "inga"),
+                     "Utan reservkälla (gamla data): " + (", ".join(d["gamla"]) or "–"),
+                     "Strategi 1-signaler med för gammal 5m-data avvisas av riskmanagern."]
+            notify(self.cfg, "Yahoo spärrat – datan kan vara gammal", lines)
+            self.store.kv_set(sent_key, True)
+        return n
+
     # ------------------------------------------------------------ rapport
     def _report(self) -> dict:
         msgs = {k: self.bus.latest(t) for k, t in (
@@ -127,13 +154,27 @@ class Agent00Projektledare(BaseAgent):
 
 
 # ====================================================================== innehåll
+def data_errors(store, bus) -> dict:
+    """Datafel från senaste datainsamlingen: misslyckade jobb/symboler, Yahoo-spärr och använda reservkällor."""
+    m = bus.latest(DATA_UPDATE)
+    p = m.payload if m else {}
+    fel = [f"{e.get('typ')} {e.get('objekt')}: {e.get('fel')}" for e in p.get("fel", [])]
+    gamla = sorted({t for lst in (p.get("gamla") or {}).values() for t in lst})
+    return {"tid": m.ts if m else None,
+            "yahoo": YahooGuard(store).status(),
+            "reservkallor": p.get("reservkallor") or {},
+            "gamla": gamla,
+            "misslyckade": fel[:60], "antal_misslyckade": len(fel)}
+
+
 def extra_sections(store, bus) -> dict:
     since = (pd.Timestamp.today() - pd.Timedelta(days=7)).strftime("%Y-%m-%d")
     ins = store.get_insider(since=since)
     vol = [a for m in bus.recent(VOLUME_ALERT, since=(pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=2)).isoformat())
            for a in m.payload.get("larm", [])]
     j = store.journal()
-    return {"insyn": ins.head(60).to_dict("records") if not ins.empty else [],
+    return {"datafel": data_errors(store, bus),
+            "insyn": ins.head(60).to_dict("records") if not ins.empty else [],
             "volymlarm": vol[:60],
             "facit": j.tail(40).to_dict("records") if not j.empty else []}
 
@@ -222,6 +263,15 @@ def render_markdown(title: str, S: dict) -> str:
                      f"{num(f['senaste_kurs'])} | {num(f['oos_sharpe'])} | {inv} |")
     else:
         L.append("Inga köp- eller säljförslag idag.")
+    df = S.get("datafel") or {}
+    if df.get("yahoo", {}).get("sparrad") or df.get("misslyckade") or df.get("reservkallor"):
+        L += ["", "## Datafel"]
+        if df["yahoo"].get("sparrad"):
+            L.append(f"- Yahoo spärrad (429) till {df['yahoo']['sparrad_till_lokal']}")
+        L += [f"- Reservkälla: {k} från {v['kalla']} ({v.get('orsak', '')})" for k, v in df.get("reservkallor", {}).items()]
+        if df.get("gamla"):
+            L.append(f"- Ingen reservkälla, gamla data: {', '.join(df['gamla'])}")
+        L += [f"- {x}" for x in df.get("misslyckade", [])[:30]]
     L += ["", "## Huvudinstrument", "", "| Instrument | Kurs | 1 mån | 12 mån | RSI | Läge |", "|---|---|---|---|---|---|"]
     for a in S["huvudinstrument"]:
         sg = a.get("signal") or {}
@@ -312,6 +362,19 @@ def render_html(title: str, S: dict, embed_images: bool = True, cid_map: dict | 
             H.append(f"<tr><td>{e(r['ticker'])}</td><td>{r['ursprungligt_forslag']}</td><td>{r['beslut']}</td><td>{e(why)}</td></tr>")
         H.append("</table></details>")
 
+    df = S.get("datafel") or {}
+    if df.get("yahoo", {}).get("sparrad") or df.get("misslyckade") or df.get("reservkallor"):
+        H.append("<h2>Datafel</h2>")
+        if df["yahoo"].get("sparrad"):
+            H.append(f"<div class='warn'>Yahoo svarade 429 och är spärrat till {e(str(df['yahoo']['sparrad_till_lokal']))} – "
+                     "reservkällor används där de finns.</div>")
+        if df.get("reservkallor"):
+            H.append("<p><b>Reservkällor:</b> " + ", ".join(f"{e(k)} ({e(v['kalla'])})" for k, v in df["reservkallor"].items()) + "</p>")
+        if df.get("gamla"):
+            H.append(f"<p><b>Ingen reservkälla – gamla data:</b> {e(', '.join(df['gamla']))}</p>")
+        if df.get("misslyckade"):
+            H.append("<details><summary>" + f"{df['antal_misslyckade']} misslyckade jobb/symboler</summary><ul>"
+                     + "".join(f"<li><small>{e(x)}</small></li>" for x in df["misslyckade"][:60]) + "</ul></details>")
     H.append("<h2>Huvudinstrument</h2><table><tr><th>Instrument</th><th>Kurs</th><th>1 dag</th><th>1 mån</th>"
              "<th>12 mån</th><th>RSI</th><th>Vol 20d</th><th>3 mån intervall (5–95 %)</th><th>Läge</th></tr>")
     for a in S["huvudinstrument"]:

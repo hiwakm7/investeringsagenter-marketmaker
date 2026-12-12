@@ -3,7 +3,10 @@
 data/
 logs/
 reports/
+reports_demo/
+logs_demo/
 site/
+site_demo/
 state/
 __pycache__/
 .pytest_cache/

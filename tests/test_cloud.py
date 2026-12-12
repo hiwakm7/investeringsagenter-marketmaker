@@ -67,3 +67,72 @@ def test_state_roundtrip_via_data_state_branch(tmp_path):
     # huvudgrenen (main/master) ska vara orörd
     files = subprocess.run(["git", "--git-dir", str(remote), "ls-tree", "--name-only", "HEAD"], capture_output=True, text=True).stdout
     assert files.split() == ["main.py"]
+
+
+# ---------------------------------------------------------------- demoläget isolerat
+def _isolated_root(tmp_path, monkeypatch):
+    import core.config
+    monkeypatch.setattr(core.config, "PROJECT_ROOT", tmp_path)
+    real = tmp_path / "data" / "agents.db"
+    real.parent.mkdir(parents=True)
+    real.write_bytes(b"riktig databas")
+    return real
+
+
+def test_demo_run_uses_demo_db_and_never_touches_agents_db(tmp_path, monkeypatch):
+    import logging
+    import main
+    real = _isolated_root(tmp_path, monkeypatch)
+    before = (real.read_bytes(), real.stat().st_mtime_ns)
+    try:
+        assert main.main(["--demo", "run"]) == 0
+    finally:
+        for h in list(logging.getLogger().handlers):      # släpp loggfilen i tmp_path
+            logging.getLogger().removeHandler(h)
+            h.close()
+    assert (tmp_path / "data" / "demo.db").exists()
+    assert (tmp_path / "reports_demo" / "senaste_rapport.html").exists()
+    assert (tmp_path / "logs_demo" / "agents.log").exists()
+    assert (real.read_bytes(), real.stat().st_mtime_ns) == before
+    assert not (tmp_path / "reports").exists() and not (tmp_path / "logs").exists()
+
+
+def test_cloud_run_with_demo_is_refused(tmp_path, monkeypatch, capsys):
+    import core.state
+    import main
+    real = _isolated_root(tmp_path, monkeypatch)
+    monkeypatch.setattr(core.state, "restore_state", lambda *a, **k: pytest.fail("restore får inte köras"))
+    monkeypatch.setattr(core.state, "save_state", lambda *a, **k: pytest.fail("save får inte köras"))
+    assert main.main(["--demo", "cloud-run", "--no-push"]) == 1
+    assert "demoläge" in capsys.readouterr().err
+    assert real.read_bytes() == b"riktig databas" and not (tmp_path / "data" / "demo.db").exists()
+
+
+def test_save_state_refuses_demo(ctx, tmp_path):
+    from core.state import DemoDataError, demo_rows, save_state
+    AGENTS["02"](ctx).run()                                   # demo skriver källan DEMO
+    db = ctx.config.path("general.db_path")
+    assert demo_rows(db)
+    with pytest.raises(DemoDataError, match="demodata"):
+        save_state(tmp_path, db, push=False)
+    clean = tmp_path / "ren.db"
+    Storage(clean)
+    with pytest.raises(DemoDataError, match="Demoläget"):
+        save_state(tmp_path, clean, push=False, demo_mode=True)
+
+
+def test_cloud_run_refuses_restored_db_with_demo_rows(tmp_path, monkeypatch, capsys):
+    import core.state
+    import main
+    _isolated_root(tmp_path, monkeypatch)
+
+    def fake_restore(root, db_path):                          # data-state innehåller demorader
+        db_path.unlink(missing_ok=True)
+        Storage(db_path).upsert_events("CPI", [__import__("pandas").Timestamp("2026-01-01", tz="UTC")], "DEMO")
+        return {"status": "återställd"}
+
+    monkeypatch.setattr(core.state, "repo_root", lambda p: tmp_path)
+    monkeypatch.setattr(core.state, "restore_state", fake_restore)
+    monkeypatch.setattr(core.state, "save_state", lambda *a, **k: pytest.fail("save får inte köras"))
+    assert main.main(["cloud-run", "--no-push"]) == 1
+    assert "demodata" in capsys.readouterr().err

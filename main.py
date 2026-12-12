@@ -12,7 +12,8 @@
     python main.py daemon --terminal   # agenterna dygnet runt + terminalen
     python main.py cloud-run           # EN körning i Claude Code i molnet (hämtar/sparar tillstånd på grenen data-state)
     python main.py export-terminal     # terminalen som fristående fil: site/index.html
-    Lägg till --demo för syntetisk data utan nätverk.
+    Lägg till --demo för syntetisk data utan nätverk. Demoläget använder data/demo.db, reports_demo/ och
+    logs_demo/ – aldrig data/agents.db. cloud-run vägrar köra med --demo.
 """
 from __future__ import annotations
 
@@ -76,12 +77,21 @@ def main(argv=None) -> int:
     state_info = None
     if args.cmd == "cloud-run":                       # hämta databasen INNAN något öppnar den
         from core.config import PROJECT_ROOT
-        from core.state import repo_root, restore_state
+        from core.state import DemoDataError, assert_no_demo, repo_root, restore_state
         cfg0 = load_config(args.config, demo=True if args.demo else None)
+        if cfg0.get_path("general.demo_mode", False):
+            print("FEL: cloud-run vägrar köra i demoläge (--demo eller general.demo_mode = true). "
+                  "Demodata får aldrig hamna på grenen data-state. Kör: python main.py cloud-run", file=sys.stderr)
+            return 1
         try:
             state_info = restore_state(repo_root(PROJECT_ROOT), cfg0.path("general.db_path"))
         except Exception as e:  # noqa: BLE001
             state_info = {"status": f"kunde inte återställa: {e}"}
+        try:
+            assert_no_demo(cfg0.path("general.db_path"))
+        except DemoDataError as e:
+            print(f"FEL: {e}", file=sys.stderr)
+            return 1
     ctx = build_context(args)
 
     if args.cmd == "run":
@@ -124,7 +134,7 @@ def main(argv=None) -> int:
     if args.cmd == "export-terminal":
         from core.config import PROJECT_ROOT
         from terminal.export import export_terminal
-        print(export_terminal(ctx, PROJECT_ROOT / "site" / "index.html"))
+        print(export_terminal(ctx, PROJECT_ROOT / ("site_demo" if ctx.demo else "site") / "index.html"))
         return 0
     if args.cmd == "cloud-run":
         return cloud_run(ctx, state_info, push=not args.no_push)
@@ -161,7 +171,7 @@ def cloud_run(ctx, state_info, push: bool = True) -> int:
         exp = {"fel": f"{type(e).__name__}: {e}"}
     try:
         saved = save_state(repo_root(PROJECT_ROOT), ctx.config.path("general.db_path"), site,
-                           ctx.reports_dir, push=push)
+                           ctx.reports_dir, push=push, demo_mode=ctx.demo)
     except Exception as e:  # noqa: BLE001
         saved = {"fel": f"{type(e).__name__}: {e}"}
     sig = ctx.bus.latest("signal.proposal")
@@ -174,11 +184,26 @@ def cloud_run(ctx, state_info, push: bool = True) -> int:
         "godkanda_senaste_2h": [m.payload.get("ticker") + " " + str(m.payload.get("slutligt_forslag"))
                                 for m in ctx.bus.recent("signal.approved", since=since)],
         "volymlarm_senaste_2h": sum(len(m.payload.get("larm", [])) for m in ctx.bus.recent("volume.alert", since=since)),
+        "datafel": _datafel_summary(ctx),
         "terminal": exp, "tillstand": saved,
     }
     print("\n=== SAMMANFATTNING ===\n" + json.dumps(summary, ensure_ascii=False, indent=1, default=str))
     ok = all(r.ok for r in results) and "fel" not in saved
     return 0 if ok else 1
+
+
+def _datafel_summary(ctx) -> dict:
+    """Kort version av agent 00:s Datafel för sammanfattningen."""
+    from agents.agent_00_projektledare import data_errors
+    try:
+        d = data_errors(ctx.store, ctx.bus)
+    except Exception as e:  # noqa: BLE001
+        return {"fel": f"{type(e).__name__}: {e}"}
+    y = d["yahoo"]
+    return {"yahoo": f"spärrad till {y['sparrad_till_lokal']} (429 nr {y['429_i_rad']} i rad)" if y["sparrad"] else "OK",
+            "reservkallor": {k: v["kalla"] for k, v in d["reservkallor"].items()},
+            "gamla_utan_reserv": d["gamla"],
+            "misslyckade": d["misslyckade"][:20], "antal_misslyckade": d["antal_misslyckade"]}
 
 
 def _daily_report(ctx):

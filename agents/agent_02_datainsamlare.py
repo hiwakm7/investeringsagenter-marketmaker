@@ -10,6 +10,11 @@ Körs var 5:e minut; varje deljobb har ett eget intervall ([data.refresh_minutes
   * mörkpool-proxy (FINRA), insynshandel USA (SEC Form 4) och Sverige (Finansinspektionen), 13F
   * nyckeltal, nyheter, geopolitiska rubriker
 Ett deljobb som fallerar stoppar inte de andra; felen rapporteras till agent 01 och 04.
+
+Yahoo: vid första 429-svaret spärras alla Yahoo-anrop (data_sources/yahoo_guard.py) resten av
+körningen och tills spärren löpt ut. 5m/60m-staplar hämtas då från reservkällor där sådana finns
+(data_sources/fallback.py); övriga symboler hoppas över och markeras som gamla.
+Intradagsstaplarna hämtas före dagskurserna så att de ~560 dagskursanropen inte hinner utlösa spärren först.
 """
 from __future__ import annotations
 
@@ -20,7 +25,9 @@ import pandas as pd
 from core.base_agent import BaseAgent
 from core.bus import DATA_UPDATE, SIGNALS
 from core.http import make_session
-from data_sources import demo, events, flows, insider, macro, market, news, news_impact, options
+from core.storage import utcnow
+from data_sources import demo, events, fallback, flows, insider, macro, market, news, news_impact, options
+from data_sources.yahoo_guard import YahooBlocked, YahooGuard
 
 INSIDER_NEW = "insider.new"
 
@@ -30,7 +37,8 @@ class Agent02Datainsamlare(BaseAgent):
     name = "Datainsamlare"
     role = "Hämtar kurser, bolagsrapporter, nyckeltal, nyheter, insynshandel och makrodata"
 
-    JOBS = ["universe", "daily_prices", "intraday", "hourly_bars", "macro", "events", "fundamentals",
+    # intraday och hourly_bars FÖRE daily_prices: staplarna till strategi 1/2 ska hämtas innan Yahoo hinner spärra
+    JOBS = ["universe", "intraday", "hourly_bars", "daily_prices", "macro", "events", "fundamentals",
             "options", "darkpool", "insider", "news", "geopolitics"]
     DEFAULT_MIN = {"universe": 60 * 24, "daily_prices": 60, "intraday": 5, "hourly_bars": 60, "macro": 720,
                    "events": 720, "fundamentals": 60, "options": 240, "darkpool": 720, "insider": 60,
@@ -38,6 +46,11 @@ class Agent02Datainsamlare(BaseAgent):
 
     def step(self, force: bool = False, only: list[str] | None = None) -> dict:
         self.session = make_session(self.cfg.user_agent())
+        self.ysession = make_session(self.cfg.user_agent(), retry_429=False)   # Yahoo: 429 ska inte göras om
+        self.yahoo = YahooGuard.from_config(self.store, self.cfg)
+        self.yahoo_skipped: dict[str, list[str]] = {}
+        self.used_fallback: dict[str, dict] = {}      # "BTC-USD:5m" -> källa och orsak
+        self.stale: dict[str, list[str]] = {}         # symboler utan reservkälla som inte kunde uppdateras
         self.errors: list[dict] = []
         self.pause = 0 if self.ctx.demo else self.cfg.get_path("market.pause_between_calls", 0.3)
         mins = {**self.DEFAULT_MIN, **self.cfg.get_path("data.refresh_minutes", {})}
@@ -48,16 +61,24 @@ class Agent02Datainsamlare(BaseAgent):
             t0 = time.time()
             try:
                 results[job] = getattr(self, f"_job_{job}")()
-                self.store.job_done(f"02:{job}")
+                if job not in self.yahoo_skipped:      # spärrat jobb görs om nästa körning
+                    self.store.job_done(f"02:{job}")
             except Exception as e:  # noqa: BLE001 – ett jobb får inte stoppa de andra
                 self._err(job, "jobb", e)
             self.log.info("Jobb %s klart på %.1fs", job, time.time() - t0)
-        summary = {"jobb": results, "fel": self.errors[:100], "antal_fel": len(self.errors)}
+        for job, items in self.yahoo_skipped.items():
+            self.errors.append({"typ": "yahoo-spärr", "objekt": job,
+                                "fel": f"Yahoo spärrad till {self.yahoo.until_text()} – {len(items)} anrop hoppades över"
+                                       f" ({', '.join(items[:8])}{' …' if len(items) > 8 else ''})"})
+        summary = {"jobb": results, "fel": self.errors[:100], "antal_fel": len(self.errors),
+                   "yahoo": self.yahoo.status(), "yahoo_hoppade_over": self.yahoo_skipped,
+                   "reservkallor": self.used_fallback, "gamla": self.stale}
         if results:
             self.send("*", DATA_UPDATE, summary, severity="warning" if self.errors else "info")
         if results and self.errors and all(e["typ"] == "jobb" for e in self.errors) and len(self.errors) >= len(results):
             raise RuntimeError("Alla datajobb misslyckades – kontrollera nätverk/källor")
-        return {"korda_jobb": list(results), "antal_fel": len(self.errors)}
+        return {"korda_jobb": list(results), "antal_fel": len(self.errors),
+                "yahoo_sparrad_till": self.yahoo.status()["sparrad_till_lokal"]}
 
     # ------------------------------------------------------------------ hjälp
     def _start_for(self, last: str | None, overlap_days: int = 10) -> str:
@@ -68,6 +89,14 @@ class Agent02Datainsamlare(BaseAgent):
     def _err(self, kind: str, item: str, e: Exception) -> None:
         self.log.warning("%s %s misslyckades: %s", kind, item, e)
         self.errors.append({"typ": kind, "objekt": item, "fel": f"{type(e).__name__}: {e}"[:300]})
+
+    def _y(self, job: str, item: str, fn, *args, **kwargs):
+        """Yahoo-anrop genom spärren. Spärrad → noteras som överhoppat och YahooBlocked kastas vidare."""
+        try:
+            return self.yahoo.call(fn, *args, **kwargs)
+        except YahooBlocked:
+            self.yahoo_skipped.setdefault(job, []).append(item)
+            raise
 
     def _sleep(self):
         if self.pause:
@@ -95,8 +124,11 @@ class Agent02Datainsamlare(BaseAgent):
             fresh = [t for t in syms if self.store.last_price_date(t)]
             for i in range(0, len(fresh), 100):           # snabb uppdatering i grupper om 100
                 try:
-                    for t, df in market.fetch_prices_batch(fresh[i:i + 100], "1mo").items():
+                    for t, df in self._y("daily_prices", f"grupp {i}", market.fetch_prices_batch,
+                                         fresh[i:i + 100], "1mo").items():
                         self.store.upsert_prices(t, df); ok += 1
+                except YahooBlocked:
+                    continue
                 except Exception as e:  # noqa: BLE001
                     self._err("kurs", f"grupp {i}", e)
             syms = [t for t in syms if not self.store.last_price_date(t)]   # nya symboler: full historik
@@ -110,8 +142,10 @@ class Agent02Datainsamlare(BaseAgent):
                 if not last and not self.ctx.universe.is_instrument(t):
                     start = max(start, stock_start)     # aktier: kortare historik, instrument: från 2005
                 df = (demo.demo_prices(t, start) if self.ctx.demo
-                      else market.fetch_prices(self.session, t, start, provider))
+                      else self._y("daily_prices", t, market.fetch_prices, self.ysession, t, start, provider))
                 self.store.upsert_prices(t, df); ok += 1
+            except YahooBlocked:
+                continue                                  # inget anrop gjordes – ingen paus behövs
             except Exception as e:  # noqa: BLE001
                 self._err("kurs", t, e)
             self._sleep()
@@ -123,13 +157,49 @@ class Agent02Datainsamlare(BaseAgent):
             try:
                 last = self.store.last_bar_ts(t, interval)
                 since = pd.Timestamp(last) - pd.Timedelta(hours=2) if last else None
-                df = (demo.demo_bars(t, interval, str(since.tz_localize(None)) if since is not None else None)
-                      if self.ctx.demo else market.fetch_intraday(self.session, t, interval, since))
+                if self.ctx.demo:
+                    df, src = demo.demo_bars(t, interval, str(since.tz_localize(None)) if since is not None else None), "DEMO"
+                else:
+                    df, src = self._bars_live(t, interval, since)
+                if df is None:
+                    continue
                 out[t] = self.store.upsert_bars(t, interval, df)
+                self.store.kv_set(f"källa:{t}:{interval}", {"kalla": src, "hamtad": utcnow(),
+                                                             "senaste_stapel": self.store.last_bar_ts(t, interval)})
             except Exception as e:  # noqa: BLE001
                 self._err(f"staplar {interval}", t, e)
             self._sleep()
         return out
+
+    def _bars_live(self, t: str, interval: str, since) -> tuple[pd.DataFrame | None, str | None]:
+        """Yahoo i första hand. Spärrat eller fel → reservkälla för SAMMA instrument, annars markeras symbolen som gammal."""
+        job = self._bars_job(interval)
+        yerr = None
+        try:
+            return self._y(job, t, market.fetch_intraday, self.ysession, t, interval, since), "Yahoo"
+        except YahooBlocked:
+            reason = f"Yahoo spärrad till {self.yahoo.until_text()}"
+        except Exception as e:  # noqa: BLE001
+            reason, yerr = f"Yahoo misslyckades: {type(e).__name__}", e
+        if fallback.source_name(t) is None:
+            self.stale.setdefault(job, []).append(t)
+            if yerr is not None:
+                raise yerr
+            return None, None
+        if yerr is not None:
+            self._err(f"staplar {interval}", t, yerr)
+        try:
+            df, src = fallback.fetch_fallback(self.ysession, self.store, t, interval, since, self.cfg)
+        except Exception as e:  # noqa: BLE001 – även TwelveDataLimit
+            self.stale.setdefault(job, []).append(t)
+            self._err(f"reservkälla {interval}", t, e)
+            return None, None
+        self.used_fallback[f"{t}:{interval}"] = {"kalla": src, "orsak": reason, "staplar": int(len(df))}
+        self.log.info("%s %s: %d staplar från reservkällan %s (%s)", t, interval, len(df), src, reason)
+        return df, src
+
+    def _bars_job(self, interval: str) -> str:
+        return "hourly_bars" if interval in ("60m", "1h") else "intraday"
 
     def _job_intraday(self) -> dict:
         return self._bars(self.cfg.get_path("strategies.s1_intraday.timeframe", "5m"), self._intraday_symbols())
@@ -208,12 +278,14 @@ class Agent02Datainsamlare(BaseAgent):
         out = {}
         for t in self._earnings_tickers():
             try:
-                days = market.fetch_earnings_dates(t)
+                days = self._y("events", f"RAPPORT {t}", market.fetch_earnings_dates, t)
                 if days:
                     with self.store.conn() as c:     # ersätt tidigare uppskattningar framåt i tiden
                         c.execute("DELETE FROM events WHERE kind=? AND ts>=?",
                                   (f"RAPPORT {t}", pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%dT%H:%M:%SZ")))
                     out[f"RAPPORT {t}"] = self.store.upsert_events(f"RAPPORT {t}", days, "yfinance (datum, tid okänd)")
+            except YahooBlocked:
+                continue
             except Exception as e:  # noqa: BLE001
                 self._err("kalender", f"RAPPORT {t}", e)
         return out
@@ -229,7 +301,15 @@ class Agent02Datainsamlare(BaseAgent):
         done = 0
         for t in due[:per_run]:
             try:
-                m, src = (demo.demo_fundamentals(t), "DEMO") if self.ctx.demo else market.fetch_fundamentals(self.session, t)
+                if self.ctx.demo:
+                    m, src = demo.demo_fundamentals(t), "DEMO"
+                else:
+                    try:
+                        m, src = self._y("fundamentals", t, market.fetch_fundamentals, self.session, t)
+                    except YahooBlocked:              # spärrad: SEC EDGAR för USA, övriga väntar
+                        m, src = market.fetch_fundamentals(self.session, t, use_yahoo=False)
+                        if not m:
+                            continue
                 if m:
                     self.store.upsert_fundamentals(t, m, asof, src)
                 done += 1
@@ -257,7 +337,7 @@ class Agent02Datainsamlare(BaseAgent):
                     spot = float(px["close"].iloc[-1]) if not px.empty else 100.0
                     g = demo.demo_gex(proxy, spot)
                 else:
-                    spot, chains = options.load_chains(proxy, maxexp)
+                    spot, chains = self._y("options", proxy, options.load_chains, proxy, maxexp)
                     g = options.gamma_levels(spot, chains)
                 self.store.kv_set(f"gex:{proxy}", g)
                 day = pd.Timestamp.today().strftime("%Y-%m-%d")
@@ -265,6 +345,8 @@ class Agent02Datainsamlare(BaseAgent):
                                                 ("total_gex_mdr", "call_wall", "put_wall", "gamma_flip", "spot")
                                                 if g.get(k) is not None])
                 out["gamma"][proxy] = g.get("regim")
+            except YahooBlocked:
+                continue
             except Exception as e:  # noqa: BLE001
                 self._err("optioner", proxy, e)
             self._sleep()
@@ -276,10 +358,13 @@ class Agent02Datainsamlare(BaseAgent):
                 if self.ctx.demo:
                     f = demo.demo_flow(t)
                 else:
-                    spot, chains = options.load_chains(t, 4)
+                    spot, chains = self._y("options", t, options.load_chains, t, 4)
                     f = options.unusual_activity(spot, chains, p3.get("unusual_vol_oi_ratio", 2.0),
                                                  p3.get("min_option_volume", 500), p3.get("block_premium_usd", 250000))
-                    inst = flows.institutional_change(t)
+                    try:
+                        inst = self._y("options", f"13F {t}", flows.institutional_change, t)
+                    except YahooBlocked:
+                        inst = None
                     if inst:
                         self.store.kv_set(f"inst:{t}", inst)
                 self.store.kv_set(f"flow:{t}", f)
@@ -287,6 +372,8 @@ class Agent02Datainsamlare(BaseAgent):
                 self.store.upsert_daily_metric([(t, "opt_nettoriktning", day, float(f.get("nettoriktning") or 0)),
                                                 (t, "opt_ovanliga", day, float(f.get("antal_ovanliga") or 0))])
                 out["flode"][t] = f.get("riktning")
+            except YahooBlocked:
+                continue
             except Exception as e:  # noqa: BLE001
                 self._err("optionsflöde", t, e)
             self._sleep()
@@ -448,7 +535,8 @@ class Agent02Datainsamlare(BaseAgent):
         for t in self._news_targets():
             try:
                 items = (demo.demo_news(t) if self.ctx.demo
-                         else news.fetch_ticker_news(self.session, t, queries.get(t) or self.ctx.universe.name(t), limit))
+                         else news.fetch_ticker_news(self.session, t, queries.get(t) or self.ctx.universe.name(t), limit,
+                                                     yahoo_guard=self.yahoo, yahoo_session=self.ysession))
                 out[t] = self.store.insert_news(self._keep_news(items, t))
             except Exception as e:  # noqa: BLE001
                 self._err("nyheter", t, e)

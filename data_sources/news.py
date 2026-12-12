@@ -52,7 +52,9 @@ def parse_rss(xml_text: str | bytes, ticker: str | None, source: str) -> list[di
 
 
 def fetch_ticker_news(session: requests.Session, ticker: str, name: str,
-                      limit: int = 15) -> list[dict]:
+                      limit: int = 15, yahoo_guard=None,
+                      yahoo_session: requests.Session | None = None) -> list[dict]:
+    """Google News + Yahoo Finance RSS. Med yahoo_guard hoppas Yahoo över när det är spärrat (429)."""
     items: list[dict] = []
     swedish = ticker.endswith(".ST")
     hl, gl, lang = ("sv", "SE", "sv") if swedish else ("en-US", "US", "en")
@@ -60,9 +62,15 @@ def fetch_ticker_news(session: requests.Session, ticker: str, name: str,
     r = session.get(GOOGLE_NEWS.format(q=q, hl=hl, gl=gl, lang=lang), timeout=30)
     if r.ok:
         items += parse_rss(r.text, ticker, "Google News")[:limit]
-    r = session.get(YAHOO_RSS.format(ticker=ticker), timeout=30)
-    if r.ok and r.text.lstrip().startswith("<"):
+    if yahoo_guard is not None and yahoo_guard.is_blocked():
+        return items
+    r = (yahoo_session or session).get(YAHOO_RSS.format(ticker=ticker), timeout=30)
+    if r.status_code == 429 and yahoo_guard is not None:
+        yahoo_guard.record_429()
+    elif r.ok and r.text.lstrip().startswith("<"):
         items += parse_rss(r.text, ticker, "Yahoo Finance")[:limit]
+        if yahoo_guard is not None:
+            yahoo_guard.record_success()
     return items
 
 

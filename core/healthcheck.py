@@ -13,7 +13,7 @@ import traceback
 
 import pandas as pd
 
-from data_sources import events, flows, insider, macro, market, news, options, universe
+from data_sources import events, fallback, flows, insider, macro, market, news, options, universe
 
 
 def _checks(cfg, session):
@@ -27,6 +27,18 @@ def _checks(cfg, session):
     def yahoo_5m():
         df = market.fetch_intraday(session, "NQ=F", "5m", pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=2))
         return f"NQ=F {len(df)} staplar (5m)"
+
+    def coinbase():
+        df = fallback.fetch_coinbase(session, "BTC-USD", "5m", pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=3))
+        return f"BTC-USD {len(df)} staplar (5m), senast {df.index[-1]:%H:%M} UTC – reserv när Yahoo är spärrat"
+
+    def twelvedata():
+        key = os.environ.get(cfg.get_path("market.fallback.twelvedata_api_key_env", "TWELVEDATA_API_KEY"), "")
+        if not key:
+            raise Warning("TWELVEDATA_API_KEY saknas – ingen reservkälla för QQQ/SPY när Yahoo är spärrat "
+                          "(gratis nyckel på twelvedata.com)")
+        df = fallback.fetch_twelvedata(session, "SPY", "5m", pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=2), key)
+        return f"SPY {len(df)} staplar (5m) – anropet räknas mot gratisgränsen 800/dag"
 
     def yfin():
         if market.yf is None:
@@ -106,6 +118,8 @@ def _checks(cfg, session):
 
     yield "Yahoo – dagskurser", yahoo_daily
     yield "Yahoo – 5-minutersstaplar", yahoo_5m
+    yield "Coinbase – krypto 5m/60m (reserv)", coinbase
+    yield "Twelve Data – QQQ/SPY 5m/60m (reserv)", twelvedata
     yield "yfinance – optioner/13F", yfin
     yield "Wikipedia – indexlistor", wiki
     yield "FRED – makroserier (CSV)", fred_csv

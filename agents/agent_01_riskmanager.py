@@ -5,6 +5,8 @@
 2. Datakvalitet: gammal data, luckor, orimliga hopp, för kort historik, källfel.
 3. Djävulens advokat: varje KÖP/SÄLJ-förslag möts av motargument. Allvarliga
    invändningar nedgraderar förslaget; brott mot hårda gränser avvisar det.
+4. Gammal data: strategi 1 (5m) och strategi 2 på 4h (60m) granskas mot åldern på senaste stapeln
+   för instrumentet OCH SMT-paret. För gammal data under handelstid = HÅRD invändning → AVVISAD.
 Resultatet skickas till agent 00 som 'risk.review'.
 """
 from __future__ import annotations
@@ -13,6 +15,7 @@ import numpy as np
 import pandas as pd
 
 from analysis.market_data import close_of, load_macro
+from core import freshness
 from core.base_agent import BaseAgent
 from core.bus import ANALYSIS, DATA_UPDATE, RISK_REVIEW, SIGNALS
 
@@ -236,9 +239,15 @@ class Agent01Riskmanager(BaseAgent):
         if s.get("dagar_i_lage", 99) <= 1 and action != "BEHÅLL":
             objections.append(_o(NOTE, "Signalen är helt färsk – vänta gärna en dag för bekräftelse"))
 
+        stale = self._stale_data(s)
+        if stale:
+            objections.insert(0, _o(HARD, stale))
+
         # beslut
         final, decision = action, "GODKÄND"
-        if action == "BEHÅLL":
+        if stale:                                        # gammal data: signalen kan inte användas alls
+            final, decision = "BEHÅLL", "AVVISAD"
+        elif action == "BEHÅLL":
             decision = "INGEN ÅTGÄRD"
         elif any(o["niva"] == HARD for o in objections):
             final, decision = "BEHÅLL", "AVVISAD"
@@ -263,6 +272,19 @@ class Agent01Riskmanager(BaseAgent):
                 "signaltid": s.get("signaltid"),
                 "max_positionsstorlek": round(size if final in ("KÖP", "SÄLJ") and (final == "KÖP" or short_ok) else 0.0, 4),
                 "invandningar": objections}
+
+    def _stale_data(self, s: dict) -> str | None:
+        """HÅRD invändning om intradags-/timdata (instrument + SMT-par) är för gammal under handelstid."""
+        if s.get("typ") != "trade":
+            return None
+        pair = self.cfg.get_path("strategies.smt_pairs", {}).get(s["ticker"])
+        if s.get("strategi") == "s1_intraday":
+            return freshness.stale_objection(self.store, [s["ticker"], pair], s.get("tidsram") or "5m",
+                                             self.r.get("max_age_minutes_intraday", 30))
+        if s.get("strategi") == "s2_swing" and s.get("tidsram") == "4h":
+            return freshness.stale_objection(self.store, [s["ticker"], pair], "60m",
+                                             self.r.get("max_age_hours_4h", 6) * 60)
+        return None
 
     @staticmethod
     def _strategy_critique(reviews: list[dict]) -> list[str]:

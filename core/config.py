@@ -40,10 +40,16 @@ class Config(dict):
         return p
 
 
+# Demoläget får aldrig röra den riktiga databasen, rapporterna eller loggen
+DEMO_PATHS = {"db_path": "data/demo.db", "reports_dir": "reports_demo", "log_dir": "logs_demo"}
+
+
 def load_config(path: str | Path | None = None, demo: bool | None = None) -> Config:
     path = Path(path) if path else DEFAULT_CONFIG
     with open(path, "rb") as f:
         cfg = Config(tomllib.load(f))
     if demo is not None:
         cfg.setdefault("general", {})["demo_mode"] = demo
+    if cfg.get_path("general.demo_mode", False):
+        cfg.setdefault("general", {}).update(DEMO_PATHS)
     return cfg

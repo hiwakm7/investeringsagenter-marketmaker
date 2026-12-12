@@ -24,6 +24,47 @@ BRANCH = "data-state"
 CHUNK = 90 * 1024 * 1024
 
 
+class DemoDataError(RuntimeError):
+    """Demodata får aldrig sparas på data-state eller blandas med riktig data."""
+
+
+# tabell -> kolumn som anger källan; demoläget skriver "DEMO" där
+DEMO_SOURCE_COLUMNS = {"fundamentals": "source", "events": "source", "news": "source", "insider": "kalla"}
+
+
+def demo_rows(db_path: Path) -> dict[str, int]:
+    """Antal rader med källan DEMO per tabell (tomt = databasen är ren)."""
+    if not Path(db_path).exists():
+        return {}
+    out = {}
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for table, col in DEMO_SOURCE_COLUMNS.items():
+            if table in tables:
+                n = con.execute(f"SELECT COUNT(*) FROM {table} WHERE {col}='DEMO'").fetchone()[0]
+                if n:
+                    out[table] = n
+        if "kv" in tables:
+            n = con.execute("SELECT COUNT(*) FROM kv WHERE key LIKE 'källa:%' AND value LIKE '%\"DEMO\"%'").fetchone()[0]
+            if n:
+                out["kv (stapelkällor)"] = n
+    finally:
+        con.close()
+    return out
+
+
+def assert_no_demo(db_path: Path, demo_mode: bool = False) -> None:
+    if demo_mode:
+        raise DemoDataError("Demoläget är aktivt (--demo eller general.demo_mode = true) – cloud-run/sparning "
+                            "till data-state vägras. Kör utan --demo.")
+    rows = demo_rows(db_path)
+    if rows:
+        raise DemoDataError(f"Databasen {db_path} innehåller demodata (källa DEMO: "
+                            f"{', '.join(f'{t} {n}' for t, n in rows.items())}) – sparning till data-state vägras. "
+                            "Demodata hör hemma i data/demo.db; ta bort raderna eller börja om med en ren databas.")
+
+
 def _git(*args, cwd: Path, check: bool = True, binary: bool = False) -> subprocess.CompletedProcess:
     r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=not binary)
     if check and r.returncode != 0:
@@ -84,8 +125,10 @@ def _compress(db_path: Path, dest_dir: Path) -> list[Path]:
 
 
 def save_state(root: Path, db_path: Path, site_index: Path | None = None,
-               reports_dir: Path | None = None, push: bool = True) -> dict:
-    """Skriver databas + terminal + rapporter som en enda commit på data-state och force-pushar."""
+               reports_dir: Path | None = None, push: bool = True, demo_mode: bool = False) -> dict:
+    """Skriver databas + terminal + rapporter som en enda commit på data-state och force-pushar.
+    Vägrar (DemoDataError) i demoläge eller om databasen innehåller rader med källan DEMO."""
+    assert_no_demo(db_path, demo_mode)
     tmp = Path(tempfile.mkdtemp(prefix="state-"))
     wt = tmp / "wt"
     try:
